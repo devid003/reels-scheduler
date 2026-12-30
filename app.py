@@ -685,6 +685,7 @@ async def queue_page(request):
             r = _post_row(post, by_id)
             days.setdefault(r["day"], []).append(r)
         recent = [_post_row(x, by_id) for x in await db_call(db.recent_posts)]
+        pending = await db_call(db.pending_counts)
     except Exception:
         # Never 500 the home page on a database hiccup: show it empty with a
         # clear warning (full traceback is in the Render logs).
@@ -692,8 +693,9 @@ async def queue_page(request):
         flash(request, "Database is not answering right now, so your Pages/queue could not load. "
                        "Check DATABASE_URL on Render, then reload.")
         groups, days, recent, usable = {}, {}, [], []
+        pending = {"fb": None, "yt": None, "total": None}
     return page(request, "queue.html", groups=groups, days=[(_day_title(k), v) for k, v in days.items()],
-                recent=recent, tz=str(TZ.key), has_pages=bool(usable), max_mb=MAX_VIDEO // 1024 // 1024,
+                recent=recent, pending=pending, tz=str(TZ.key), has_pages=bool(usable), max_mb=MAX_VIDEO // 1024 // 1024,
                 max_days=MAX_DAYS)
 
 

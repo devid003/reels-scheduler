@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}Queue | Reels Scheduler{% endblock %}
+{% block title %}Queue | Dav3sss{% endblock %}
 {% block head %}
 <style>
 .cols{display:grid;grid-template-columns:420px minmax(0,1fr);gap:22px;align-items:start}
@@ -64,6 +64,13 @@
 .msg{font-size:13.5px;color:var(--bad);margin:10px 0 0}
 .msg:empty{display:none}
 
+.pend{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;padding:4px 16px 16px}
+.pend .pc{border:1px solid var(--line);border-radius:14px;padding:12px 14px;background:var(--bg)}
+.pend .pc small{display:block;font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--faint)}
+.pend .pc b{display:block;font-size:26px;line-height:1.15;font-variant-numeric:tabular-nums}
+.pend .pc span{font-size:12px;color:var(--muted)}
+.pend .pc.yt{border-top:3px solid #f43f5e}.pend .pc.fb{border-top:3px solid #4c7dff}.pend .pc.all{border-top:3px solid var(--accent2)}
+@media (max-width:560px){.pend{grid-template-columns:1fr 1fr}.pend .pc.all{grid-column:1/-1}}
 .day{margin:0 0 22px}
 .day h3{font-size:13px;color:var(--muted);font-weight:700;margin:0 0 8px;letter-spacing:.01em}
 .item{display:grid;grid-template-columns:96px minmax(0,1fr) auto;gap:14px;align-items:center;padding:12px 16px;border-top:1px solid var(--line)}
@@ -126,7 +133,13 @@
 
     <div>
       <section class="panel" aria-labelledby="qh">
-        <div class="panel-h"><div><h2 id="qh">Coming up</h2><p>Cancel any of these before its time.</p></div></div>
+        <div class="panel-h"><div><h2 id="qh">Coming up</h2><p>Cancel any of these before its time.</p></div>
+          <span class="badge go">{{ pending.total if pending.total is not none else '—' }} pending</span></div>
+        <div class="pend" aria-label="Pending uploads">
+          <div class="pc fb"><small>Facebook</small><b>{{ pending.fb if pending.fb is not none else '—' }}</b><span>pending upload{{ '' if pending.fb == 1 else 's' }}</span></div>
+          <div class="pc yt"><small>YouTube</small><b>{{ pending.yt if pending.yt is not none else '—' }}</b><span>pending upload{{ '' if pending.yt == 1 else 's' }}</span></div>
+          <div class="pc all"><small>Total</small><b>{{ pending.total if pending.total is not none else '—' }}</b><span>FB + YT pending</span></div>
+        </div>
         <div class="panel-b" style="padding:12px 0 6px">
         {% for title, items in days %}
           <div class="day"><h3 style="padding:0 16px">{{ title }}</h3>

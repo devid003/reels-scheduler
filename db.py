@@ -337,6 +337,19 @@ def upcoming_posts() -> list:
                               .order_by(Post.scheduled_at.is_(None).desc(), Post.scheduled_at, Post.id)))
 
 
+PENDING_STATUSES = ("waiting", "sending", "scheduled")
+
+
+def pending_counts() -> dict:
+    """Exact pending uploads still coming: Facebook Reels + YouTube videos."""
+    with Session() as s:
+        fb = s.scalar(select(func.count()).select_from(Post).where(
+            Post.status.in_(PENDING_STATUSES))) or 0
+        yt = s.scalar(select(func.count()).select_from(YTPost).where(
+            YTPost.status.in_(PENDING_STATUSES))) or 0
+        return {"fb": fb, "yt": yt, "total": fb + yt}
+
+
 def recent_posts(days: int = 7, limit: int = 60) -> list:
     since = utcnow() - dt.timedelta(days=days)
     with Session() as s:
