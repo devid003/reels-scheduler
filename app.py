@@ -826,18 +826,27 @@ async def yt_callback(request):
         flash(request, "Connected, but that Google account has no YouTube channel. Pick the account that owns the channel.")
         return redirect("/youtube")
     expires = db.utcnow() + dt.timedelta(seconds=int(tok.get("expires_in") or 3600))
-    names = []
+    names, no_refresh = [], []
     try:
         for row in found:
-            ch, _ = await db_call(db.save_yt_channel, row, enc(tok["access_token"]),
+            ch, _, has_refresh = await db_call(db.save_yt_channel, row, enc(tok["access_token"]),
                                   enc(tok["refresh_token"]) if tok.get("refresh_token") else "", expires)
             names.append(ch.name)
+            if not has_refresh:
+                no_refresh.append(ch.name or ch.handle)
     except Exception:
         log.exception("Saving YouTube channel failed")
         flash(request, "YouTube connected, but saving it to the database failed. "
                        "Check DATABASE_URL on Render, then connect again.")
         return redirect("/youtube")
-    flash(request, "Connected YouTube: " + ", ".join(names) + ".")
+    msg = "Connected YouTube: " + ", ".join(names) + "."
+    if no_refresh:
+        msg += (" Google sent no refresh token for " + ", ".join(no_refresh) +
+                ", so live numbers stop when the access token expires. Tap Connect "
+                "YouTube channel again, pick that channel's Google account, and approve "
+                "all permissions (remove Dav3sss at myaccount.google.com/permissions "
+                "first if Google still sends none).")
+    flash(request, msg)
     return redirect("/youtube")
 
 
@@ -858,7 +867,7 @@ async def _yt_token(ch) -> str:
         return dec(ch.access_enc)
     refresh_token = dec(ch.refresh_enc)
     if not refresh_token:
-        raise yt.YTError("No refresh token saved. Reconnect this channel on the YouTube tab.")
+        raise yt.YTError("No refresh token saved. Tap Connect YouTube channel above, pick this channel's Google account, and approve again.")
     tok = await yt.refresh(refresh_token)
     expires = db.utcnow() + dt.timedelta(seconds=int(tok.get("expires_in") or 3600))
     await run(db.update_yt_channel, ch.id, access_enc=enc(tok["access_token"]),

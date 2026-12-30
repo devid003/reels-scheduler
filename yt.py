@@ -51,7 +51,7 @@ def configured():
 
 def auth_url(redirect_uri, state):
     q = {"client_id": client_id(), "redirect_uri": redirect_uri, "response_type": "code",
-         "scope": SCOPES, "access_type": "offline", "prompt": "consent",
+         "scope": SCOPES, "access_type": "offline", "prompt": "consent select_account",
          "include_granted_scopes": "true", "state": state}
     return AUTH + "?" + urlencode(q)
 

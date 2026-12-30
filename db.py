@@ -205,6 +205,49 @@ def _ensure_all_columns() -> None:
 def init() -> None:
     Base.metadata.create_all(engine)
     _ensure_all_columns()
+    try:
+        dedupe_yt_channels()
+    except Exception:
+        pass  # never block startup; list_yt_channels still dedupes for display
+
+
+def _yt_keeper(rows: list):
+    """Best row to keep among duplicates of one channel: has a refresh token,
+    then newest connected_at, then highest id."""
+    return max(rows, key=lambda r: (bool(r.refresh_enc), r.connected_at or dt.datetime.min, r.id))
+
+
+def dedupe_yt_channels() -> int:
+    """Collapse duplicate yt_channels rows (same yt_channel_id) into one.
+
+    Older/partial DBs may lack the unique constraint, so reconnects could
+    insert a fresh row each time and the YouTube tab showed the same channel
+    many times. Keeps the newest row with a valid refresh token, carries over
+    any refresh token/access from the duplicates, re-points queued uploads to
+    the keeper, and deletes the rest. Returns rows removed.
+    """
+    removed = 0
+    with Session.begin() as s:
+        groups: dict = {}
+        for ch in s.scalars(select(YTChannel)):
+            if ch.yt_channel_id:
+                groups.setdefault(ch.yt_channel_id, []).append(ch)
+        for rows in groups.values():
+            if len(rows) < 2:
+                continue
+            keep = _yt_keeper(rows)
+            for dup in rows:
+                if dup is keep:
+                    continue
+                if not keep.refresh_enc and dup.refresh_enc:
+                    keep.refresh_enc = dup.refresh_enc
+                if not keep.access_enc and dup.access_enc:
+                    keep.access_enc, keep.expires_at = dup.access_enc, dup.expires_at
+                for post in s.scalars(select(YTPost).where(YTPost.channel_id == dup.id)):
+                    post.channel_id = keep.id
+                s.delete(dup)
+                removed += 1
+    return removed
 
 
 # ---------- settings ----------
@@ -454,25 +497,52 @@ def reels_for(page_id: int, limit: int = 25) -> list:
 
 # ---------- YouTube ----------
 def save_yt_channel(row: dict, access_enc: str, refresh_enc: str, expires_at) -> tuple:
-    """Insert/update one channel. Keeps the old refresh token if Google didn't send a new one."""
+    """Insert/update one channel by yt_channel_id (reconnect updates, never duplicates).
+
+    Keeps the old refresh token if Google didn't send a new one; if neither old
+    nor new exists the channel is flagged so the UI tells Dave to reconnect.
+    Returns (channel, is_new, has_refresh_token).
+    """
     with Session.begin() as s:
-        ch = s.scalars(select(YTChannel).where(YTChannel.yt_channel_id == row["channel_id"])).first()
-        new = ch is None
+        rows = list(s.scalars(select(YTChannel).where(YTChannel.yt_channel_id == row["channel_id"])))
+        new = not rows
         if new:
             ch = YTChannel(yt_channel_id=row["channel_id"])
             s.add(ch)
+        else:
+            ch = _yt_keeper(rows)
+            for dup in rows:  # collapse any pre-existing duplicates into the keeper
+                if dup is ch:
+                    continue
+                if not ch.refresh_enc and dup.refresh_enc:
+                    ch.refresh_enc = dup.refresh_enc
+                for post in s.scalars(select(YTPost).where(YTPost.channel_id == dup.id)):
+                    post.channel_id = ch.id
+                s.delete(dup)
         ch.name, ch.handle = row.get("name", "")[:200], row.get("handle", "")[:120]
         ch.picture, ch.uploads_playlist = row.get("picture", "")[:600], row.get("uploads_playlist", "")[:80]
-        ch.access_enc, ch.expires_at, ch.problem, ch.connected_at = access_enc, expires_at, "", utcnow()
+        ch.access_enc, ch.expires_at, ch.connected_at = access_enc, expires_at, utcnow()
         if refresh_enc:
             ch.refresh_enc = refresh_enc
+        ch.problem = "" if ch.refresh_enc else (
+            "No refresh token saved. Tap Connect YouTube channel, pick this "
+            "channel's Google account, and approve again.")
         s.flush()
-        return ch, new
+        return ch, new, bool(ch.refresh_enc)
 
 
 def list_yt_channels() -> list:
+    """Only connected channels, one row per yt_channel_id (newest valid token wins)."""
     with Session() as s:
-        return list(s.scalars(select(YTChannel).order_by(func.lower(YTChannel.name))))
+        rows = list(s.scalars(select(YTChannel).order_by(func.lower(YTChannel.name))))
+    best: dict = {}
+    for ch in rows:
+        if not ch.yt_channel_id:
+            continue
+        cur = best.get(ch.yt_channel_id)
+        if cur is None or _yt_keeper([cur, ch]) is ch:
+            best[ch.yt_channel_id] = ch
+    return sorted(best.values(), key=lambda c: (c.name or "").lower())
 
 
 def get_yt_channel(cid: int):
