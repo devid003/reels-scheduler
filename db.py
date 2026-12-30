@@ -466,6 +466,39 @@ def pending_counts() -> dict:
         return {"fb": fb, "yt": yt, "total": fb + yt}
 
 
+def strip_thumb_warning(error: str) -> str:
+    """Remove a stale "Thumbnail wasn't accepted..." note, keep any other note."""
+    e = (error or "").strip()
+    if "Thumbnail wasn't accepted" not in e:
+        return e
+    # Warning is written first; a later note (e.g. replace-cancel problem) follows it.
+    m = re.search(r"\s*New video scheduled, but old one could not be removed.*$", e, re.S)
+    tail = m.group(0).strip() if m else ""
+    head = e[:e.index("Thumbnail wasn't accepted")].strip()
+    return " ".join(x for x in (head, tail) if x)[:500]
+
+
+def is_stale_thumb_warning(error: str) -> bool:
+    """Old FB #100 format rejection: thumbnails are normalized to JPEG now,
+    so once a cover exists this warning no longer describes the post."""
+    e = error or ""
+    return "Thumbnail wasn't accepted" in e and ("(#100)" in e or "Invalid image file" in e)
+
+
+def clear_stale_thumb_warnings() -> int:
+    """Auto-clear old #100 thumbnail warnings on posts that have a cover
+    (stored preview or cover URL fetched from Facebook/YouTube)."""
+    n = 0
+    with Session.begin() as s:
+        for post in s.scalars(select(Post).where(Post.error.like("%Thumbnail wasn't accepted%"))):
+            if is_stale_thumb_warning(post.error) and (post.thumb_data or post.thumb_url):
+                post.error = strip_thumb_warning(post.error); n += 1
+        for post in s.scalars(select(YTPost).where(YTPost.error.like("%Thumbnail wasn't accepted%"))):
+            if is_stale_thumb_warning(post.error) and (post.thumb_data or post.thumb_url or post.video_id):
+                post.error = strip_thumb_warning(post.error); n += 1
+    return n
+
+
 def _upload_row(platform, post, owner_name, owner_pic):
     title = (getattr(post, "title", "") or "").strip()
     caption = (getattr(post, "caption", "") or "").strip()

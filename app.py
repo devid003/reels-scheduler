@@ -953,7 +953,9 @@ async def _backfill_covers(cards: list) -> None:
                 continue
             url = await fb.video_cover(r["video_id"], token)
             if url:
-                await run(db.update_post, r["id"], thumb_url=url)
+                # Facebook has a cover for it: the old thumbnail warning is stale.
+                await run(db.update_post, r["id"], thumb_url=url,
+                          error=db.strip_thumb_warning(post.error if post else ""))
         except Exception:
             log.warning("Cover backfill failed for post %s", r.get("id"))
 
@@ -963,6 +965,7 @@ async def queue_page(request):
         return redirect("/login")
     try:
         await _mark_stale()
+        await db_call(db.clear_stale_thumb_warnings)
         spawn(_check_live())
         pages = await db_call(db.list_pages)
         by_id = {p.id: p for p in pages}
@@ -1075,7 +1078,9 @@ async def post_edit(request):
             try:
                 await fb.set_thumbnail(post.video_id, token, tmp)
             except fb.FBError as e:
-                await run(db.update_post, pid, caption=caption, scheduled_at=at)
+                await run(db.update_post, pid, caption=caption, scheduled_at=at,
+                          error=(f"Thumbnail wasn't accepted, so Facebook will pick the cover. "
+                                 f"Facebook said: {e.message}")[:500])
                 flash(request, f"Caption/time updated on Facebook, but thumbnail refused: {e.message}")
                 return redirect("/")
             finally:
@@ -1083,7 +1088,13 @@ async def post_edit(request):
                     os.remove(tmp)
                 except OSError:
                     pass
-    await run(db.update_post, pid, caption=caption, scheduled_at=at,
+    # Successful edit: a new thumbnail Facebook accepted (or an existing cover
+    # with only the old #100 warning) means that warning is stale — clear it.
+    new_error = (db.strip_thumb_warning(post.error)
+                 if thumb_bytes or (db.is_stale_thumb_warning(post.error)
+                                    and (post.thumb_data or post.thumb_url))
+                 else post.error)
+    await run(db.update_post, pid, caption=caption, scheduled_at=at, error=new_error,
               thumb_name=(post.file_name.rsplit(".", 1)[0] + "-thumb.jpg") if thumb_bytes else post.thumb_name,
               thumb_data=(await run(thumb_preview_b64, thumb_bytes)) if thumb_bytes else post.thumb_data,
               thumb_url="" if thumb_bytes else post.thumb_url)
