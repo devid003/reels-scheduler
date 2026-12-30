@@ -15,9 +15,43 @@ input[type=time]{background:var(--bg);border:1px solid var(--line2);border-radiu
 {% block body %}
 <main class="wrap">
 <h1>Auto Warm-Up</h1>
-<p class="lead">Daily legitimate warm-up for {{ today }} ({{ tz }}): analytics, competitor research and planning.
-<b>No fake views, likes, subscribers, comments or follows — ever.</b> {{ done_count }}/{{ tasks|length }} done.</p>
-{% if reminder_due %}<section class="panel"><div class="panel-b"><b>Reminder:</b> warm-up is not finished yet today. Do the checklist below, in-niche only.</div></section>{% endif %}
+<p class="lead">The AI runs this by itself every day at <b>{{ st.auto_time }}</b> ({{ tz }}): FB + YouTube analytics,
+competitor research, insights and hook ideas. <b>You just check the results.</b>
+No fake views, likes, subscribers, comments or follows — ever. {{ done_count }}/{{ tasks|length }} done today.</p>
+
+<section class="panel"><div class="panel-h"><div><h2>🤖 AI auto warm-up</h2>
+<p>{% if running %}Running now… reload in a moment.{% elif st.enabled %}Automatic daily at {{ st.auto_time }}.{% else %}Automatic is OFF — turn it on below or run it now.{% endif %}</p></div>
+<form method="post" action="/warmup/run"><input type="hidden" name="csrf" value="{{ csrf }}">
+<button class="btn primary" {% if running %}disabled{% endif %}>{{ 'Running…' if running else '▶ Run AI warm-up now' }}</button></form></div>
+<div class="panel-b">
+<div class="tiles">
+  <div class="tile"><div class="k">Last AI run</div><div class="v" style="font-size:17px">{{ st.last_run or 'not yet' }}</div><div class="d">{{ result.reason if result else '' }}</div></div>
+  <div class="tile"><div class="k">Next AI run</div><div class="v" style="font-size:17px">{{ next_run }}</div><div class="d">{{ tz }}</div></div>
+  <div class="tile"><div class="k">Competitors studied</div><div class="v">{{ result.competitors|length if result else 0 }}</div><div class="d">in-niche, last run</div></div>
+  <div class="tile"><div class="k">Hook ideas</div><div class="v">{{ result.hooks|length if result else 0 }}</div><div class="d">ready to check</div></div>
+</div>
+<p class="muted small" style="margin-top:12px">⚠️ Honest note: Render free tier sleeps when nobody opens the site, so the AI
+cannot fire at the exact minute while asleep. It runs while the server is awake and <b>catches up automatically
+when the server wakes</b> (open this site, or upgrade Render / ping <code>/health</code> daily for exact-time runs).</p>
+{% if result %}
+<h2 style="margin-top:18px">✅ Results to check — {{ result.at }}</h2>
+{% for e in result.errors %}<p class="muted small">⚠️ {{ e }}</p>{% endfor %}
+<h3>Insights</h3>
+<ul>{% for i in result.insights %}<li>{{ i }}</li>{% endfor %}</ul>
+<h3>Hook / title ideas for today</h3>
+<ol>{% for h in result.hooks %}<li>{{ h }}</li>{% endfor %}</ol>
+{% if result.competitors %}<h3>Competitor videos studied</h3>
+<div class="log">{% for c in result.competitors %}
+<div><a href="{{ c.url }}" target="_blank" rel="noopener">{{ c.title }}</a>
+<span>· {{ c.channel }} · {{ '{:,}'.format(c.views) if c.views is not none else '?' }} views</span></div>
+{% endfor %}</div>{% endif %}
+{% if result.snapshot.fb_tiles %}<h3>Facebook snapshot (28d)</h3>
+<div class="tiles">{% for t in result.snapshot.fb_tiles %}
+<div class="tile"><div class="k">{{ t.label }}</div><div class="v">{{ t.value }}</div><div class="d">{{ t.delta or '' }}</div></div>
+{% endfor %}</div>{% endif %}
+{% else %}<p class="muted">No AI run yet. Tap <b>Run AI warm-up now</b>, or wait for the daily {{ st.auto_time }} run.</p>{% endif %}
+</div></section>
+{% if reminder_due %}<section class="panel" style="margin-top:20px"><div class="panel-b"><b>Reminder:</b> today's warm-up is not finished yet — the AI run covers analytics/competitors/hooks; real comments + tomorrow's video still need you.</div></section>{% endif %}
 
 <div class="tiles" style="margin:16px 0">
   <div class="tile"><div class="k">FB Pages</div><div class="v">{{ fb_rows|length }}</div><div class="d">{{ accounts }} account(s) connected</div></div>
@@ -27,7 +61,7 @@ input[type=time]{background:var(--bg);border:1px solid var(--line2);border-radiu
 </div>
 
 <div class="grid">
-<section class="panel"><div class="panel-h"><div><h2>Today's checklist</h2><p>Resets every day. Tap Done as you finish each one.</p></div></div>
+<section class="panel"><div class="panel-h"><div><h2>Today's checklist</h2><p>AI auto-checks what it did. Real comments + tomorrow's video stay yours.</p></div></div>
 <div class="panel-b">
 {% for t in tasks %}
 <div class="task{% if t.done %} done{% endif %}">
@@ -52,12 +86,12 @@ input[type=time]{background:var(--bg);border:1px solid var(--line2);border-radiu
 <div class="row" style="margin-top:12px"><a class="btn sm" href="/analytics">FB Analytics</a><a class="btn sm" href="/youtube">YouTube live numbers</a><a class="btn sm" href="/">Queue</a></div>
 </div></div>
 
-<div class="panel" style="margin-top:20px"><div class="panel-h"><div><h2>Reminder &amp; niche</h2><p>Reminder shows here after this time if tasks are unfinished.</p></div></div>
+<div class="panel" style="margin-top:20px"><div class="panel-h"><div><h2>AI schedule &amp; niche</h2><p>The AI runs by itself at this time every day. You just check.</p></div></div>
 <div class="panel-b">
 <form method="post" action="/warmup/settings"><input type="hidden" name="csrf" value="{{ csrf }}">
 <label>Niche<input type="text" name="niche" value="{{ st.niche }}" maxlength="120"></label>
-<div class="row" style="margin-top:12px"><label>Daily reminder <input type="time" name="reminder" value="{{ st.reminder }}"></label>
-<label class="row"><input type="checkbox" name="enabled"{% if st.enabled %} checked{% endif %}> Enabled</label>
+<div class="row" style="margin-top:12px"><label>Daily AI run <input type="time" name="auto_time" value="{{ st.auto_time }}"></label>
+<label class="row"><input type="checkbox" name="enabled"{% if st.enabled %} checked{% endif %}> Automatic</label>
 <button class="btn primary">Save</button></div></form>
 </div></div>
 

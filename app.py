@@ -35,6 +35,7 @@ from starlette.templating import Jinja2Templates
 import db
 import fb
 import profile_img
+import warmup_ai
 import yt
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -1017,7 +1018,10 @@ def _warmup_state() -> dict:
         st["date"], st["done"] = today, []
     st.setdefault("niche", "Numberblocks Klasky Csupo effects")
     st.setdefault("reminder", "10:00")
-    st.setdefault("enabled", True)
+    st.setdefault("enabled", True)          # automatic AI warm-up on/off
+    st.setdefault("auto_time", st.get("reminder", "10:00"))
+    st.setdefault("last_run", "")           # ISO local datetime of last auto run
+    st.setdefault("last_result", None)      # snapshot/insights/hooks/competitors
     st.setdefault("log", [])
     return st
 
@@ -1025,6 +1029,127 @@ def _warmup_state() -> dict:
 def _warmup_save(st: dict) -> None:
     st["log"] = st.get("log", [])[-60:]
     db.set_setting("warmup_state", json.dumps(st))
+
+
+_WARMUP_RUNNING = {"on": False, "since": ""}
+
+
+async def _warmup_run(reason: str = "schedule") -> dict:
+    """Automatic AI warm-up: fetch FB+YT analytics, competitor research,
+    generate insights/hooks, auto-check tasks, save result for Dave to check.
+    Read-only research/planning — NO fake views/likes/subs/comments/follows."""
+    if _WARMUP_RUNNING["on"]:
+        return {"ok": False, "msg": "already running"}
+    _WARMUP_RUNNING.update(on=True, since=dt.datetime.now(TZ).strftime("%Y-%m-%d %H:%M"))
+    errors = []
+    try:
+        st = await db_call(_warmup_state)
+        niche = str(st.get("niche") or "Numberblocks Klasky Csupo effects")
+        # --- Facebook analytics snapshot (refresh then read saved numbers) ---
+        fb_rows, fb_tiles = [], []
+        try:
+            pages = _analytics_pages(await db_call(db.list_pages))
+            if pages and not ANALYTICS["running"]:
+                ANALYTICS.update(running=True, done=0, total=len(pages), page="", error="")
+                await _refresh_all(pages)
+            if pages:
+                view = await run(_build_view, pages, 28)
+                fb_tiles = view["tiles"]()
+                fb_rows = [{"name": r["name"], "views": r["views"],
+                            "health": r["health"]["status"]} for r in view["page_rows"]]
+        except Exception as e:
+            log.exception("Warm-up FB snapshot failed")
+            errors.append(f"Facebook snapshot failed ({type(e).__name__}).")
+        # --- YouTube snapshot + competitor research token ---
+        yt_rows, token = [], ""
+        try:
+            for ch in await db_call(db.list_yt_channels):
+                row = {"name": ch.name, "handle": ch.handle, "subs": None,
+                       "analytics": {}, "videos": [], "error": ch.problem or ""}
+                try:
+                    t = await _yt_token(ch)
+                    token = token or t
+                    fresh = await yt.channels(t)
+                    mine = next((c for c in fresh if c["channel_id"] == ch.yt_channel_id),
+                                fresh[0] if fresh else None)
+                    if mine:
+                        row.update(name=mine["name"], handle=mine["handle"],
+                                   subs=mine["subs"], views=mine["views"])
+                        row["videos"] = await yt.recent_videos(t, mine["uploads_playlist"], 10)
+                    row["analytics"] = await yt.analytics(t, ch.yt_channel_id, 28)
+                    row["error"] = ""
+                except Exception as e:
+                    row["error"] = getattr(e, "message", "YouTube check failed.")
+                yt_rows.append(row)
+        except Exception as e:
+            log.exception("Warm-up YT snapshot failed")
+            errors.append(f"YouTube snapshot failed ({type(e).__name__}).")
+        # --- Competitor / niche research (public data, read-only) ---
+        competitors = []
+        try:
+            competitors = await yt.search_niche(niche, token=token, limit=8)
+        except Exception as e:
+            errors.append("Competitor search: " +
+                          str(getattr(e, "message", type(e).__name__))[:200])
+        try:
+            pending = await db_call(db.pending_counts)
+        except Exception:
+            pending = {"fb": None, "yt": None, "total": None}
+        snapshot = {"facebook": fb_rows, "fb_tiles": fb_tiles, "youtube": yt_rows}
+        now = dt.datetime.now(TZ)
+        result = {"at": now.strftime("%Y-%m-%d %H:%M"), "reason": reason,
+                  "niche": niche, "snapshot": snapshot, "pending": pending,
+                  "competitors": competitors,
+                  "insights": warmup_ai.insights(snapshot, competitors, pending),
+                  "hooks": warmup_ai.hooks(niche, competitors, now.date().isoformat()),
+                  "errors": errors}
+        # --- Auto-check the tasks the AI actually did; human ones stay open ---
+        def _save():
+            s = _warmup_state()
+            done = set(s.get("done", []))
+            done.add("snapshot")
+            if competitors:
+                done.add("competitors")
+            done.add("hook")
+            if pending.get("total"):
+                done.add("queue")
+            s["done"] = sorted(done)
+            s["last_run"] = result["at"]
+            s["last_result"] = result
+            s.setdefault("log", []).append(
+                {"at": result["at"],
+                 "text": f"AI auto warm-up done ({reason}): {len(yt_rows)} YT, "
+                         f"{len(fb_rows)} FB, {len(competitors)} competitors, "
+                         f"{len(result['hooks'])} hook ideas. Check the results above."})
+            for h in result["hooks"][:2]:
+                s["log"].append({"at": result["at"], "text": "Hook idea: " + h})
+            _warmup_save(s)
+        await db_call(_save)
+        log.info("AI auto warm-up finished (%s): %s competitors", reason, len(competitors))
+        return {"ok": True, "result": result}
+    except Exception:
+        log.exception("AI auto warm-up crashed")
+        return {"ok": False, "msg": "crashed; see Render logs"}
+    finally:
+        _WARMUP_RUNNING.update(on=False, since="")
+
+
+async def _warmup_scheduler() -> None:
+    """Daily background scheduler. Render free tier sleeps when idle, so this
+    runs while the server is awake and catches up on wake if the time passed
+    while asleep — it cannot fire at the exact minute while Render is asleep."""
+    await asyncio.sleep(20)  # let startup/tests settle; catch-up still happens
+    while True:
+        try:
+            if os.getenv("WARMUP_SCHEDULER", "1") != "0":
+                st = await run(_warmup_state)
+                last_date = str(st.get("last_run") or "")[:10]
+                if warmup_ai.due(dt.datetime.now(TZ), str(st.get("auto_time", "10:00")),
+                                 last_date, bool(st.get("enabled", True))):
+                    await _warmup_run("schedule")
+        except Exception:
+            log.exception("Warm-up scheduler tick failed")
+        await asyncio.sleep(60)
 
 
 async def warmup_page(request):
@@ -1052,7 +1177,8 @@ async def warmup_page(request):
                        "Check DATABASE_URL on Render, then reload.")
         st = {"date": dt.datetime.now(TZ).date().isoformat(), "done": [],
               "niche": "Numberblocks Klasky Csupo effects", "reminder": "10:00",
-              "enabled": True, "log": []}
+              "enabled": True, "auto_time": "10:00", "last_run": "",
+              "last_result": None, "log": []}
         pages = accounts = channels = upcoming = recent = yt_posts = []
         health, analytics_at = {}, ""
     done = set(st.get("done", []))
@@ -1075,11 +1201,15 @@ async def warmup_page(request):
                for p in pages]
     yt_rows = [{"name": c.name, "handle": c.handle, "pic": c.picture,
                 "status": c.problem or "Connected"} for c in channels]
+    nxt = warmup_ai.next_run(now_local, str(st.get("auto_time", "10:00")),
+                             str(st.get("last_run") or "")[:10])
     return page(request, "warmup.html", st=st, tasks=tasks, done_count=len(done),
                 reminder_due=reminder_due, research=research, fb_rows=fb_rows, yt_rows=yt_rows,
                 accounts=len(accounts), upcoming=len(upcoming), recent=len(recent),
                 yt_posts=len(yt_posts), analytics_at=analytics_at, tz=str(TZ.key),
-                today=st["date"])
+                today=st["date"], result=st.get("last_result"),
+                running=_WARMUP_RUNNING["on"],
+                next_run=nxt.strftime("%Y-%m-%d %H:%M") if st.get("enabled") else "off")
 
 
 async def warmup_toggle(request):
@@ -1110,7 +1240,7 @@ async def warmup_save_settings(request):
     if resp:
         return resp
     niche = str(form.get("niche", "")).strip()[:120]
-    reminder = str(form.get("reminder", "10:00")).strip()[:5]
+    reminder = str(form.get("auto_time") or form.get("reminder", "10:00")).strip()[:5]
     if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", reminder):
         reminder = "10:00"
     enabled = bool(form.get("enabled"))
@@ -1118,10 +1248,23 @@ async def warmup_save_settings(request):
         st = _warmup_state()
         if niche:
             st["niche"] = niche
-        st["reminder"], st["enabled"] = reminder, enabled
+        st["reminder"] = st["auto_time"] = reminder
+        st["enabled"] = enabled
         _warmup_save(st)
     await db_call(_save)
     flash(request, "Warm-up settings saved.")
+    return redirect("/warmup")
+
+
+async def warmup_run_now(request):
+    form, resp = await guarded_post(request)
+    if resp:
+        return resp
+    if _WARMUP_RUNNING["on"]:
+        flash(request, "AI warm-up is already running. Reload in a moment to check results.")
+    else:
+        spawn(_warmup_run("manual"))
+        flash(request, "AI warm-up started. Reload this page in a moment — results will show below.")
     return redirect("/warmup")
 
 
@@ -1665,6 +1808,7 @@ from contextlib import asynccontextmanager
 @asynccontextmanager
 async def lifespan(app):
     await _startup()
+    spawn(_warmup_scheduler())   # daily automatic AI warm-up (catch-up on wake)
     yield
 
 
@@ -1713,6 +1857,7 @@ routes = [
     Route("/warmup", warmup_page),
     Route("/warmup/toggle", warmup_toggle, methods=["POST"]),
     Route("/warmup/settings", warmup_save_settings, methods=["POST"]),
+    Route("/warmup/run", warmup_run_now, methods=["POST"]),
     Route("/warmup/log", warmup_log_add, methods=["POST"]),
     Route("/analytics", analytics_page),
     Route("/analytics/page/{pid}", analytics_one),

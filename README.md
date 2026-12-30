@@ -8,7 +8,13 @@ Render settings:
 - Build command: `pip install -r requirements.txt`
 - Start command: `uvicorn app:app --host 0.0.0.0 --port $PORT`
 
-Environment variables: `ADMIN_PASSWORD`, `SECRET_KEY`, `DATABASE_URL`, `FB_APP_ID`, `FB_APP_SECRET`, `PUBLIC_URL`, optional `TIMEZONE` (default Asia/Manila).
+Environment variables: `ADMIN_PASSWORD`, `SECRET_KEY`, `DATABASE_URL`, `FB_APP_ID`, `FB_APP_SECRET`, `PUBLIC_URL`, optional `TIMEZONE` (default Asia/Manila), optional `YOUTUBE_API_KEY` (competitor research without a connected channel).
+
+## Auto Warm-Up (AI runs it, you check)
+
+Daily at the time set on the **Auto Warm-Up** tab, the server by itself: refreshes FB analytics, pulls YouTube channel/analytics numbers, researches top in-niche competitor videos (YouTube Data API search, ~100 quota units/run), generates rule-based insights + hook/title ideas (no external AI key), auto-checks the tasks it did, and logs everything. Dashboard shows last/next run + results. Read-only research/planning only — **no fake views, likes, subs, comments or follows**. Real comments and tomorrow's video stay manual.
+
+Render free tier sleeps when idle: the run fires while the server is awake and **catches up on wake** if the time passed while asleep. For exact-minute runs, keep the service awake (paid plan or a daily external ping to `/health`).
 
 ## YouTube setup (one time)
 

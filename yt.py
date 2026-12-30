@@ -202,6 +202,42 @@ async def analytics(token, channel_id, days=28):
             "note": note}
 
 
+async def search_niche(query, token="", limit=8, days=30):
+    """Competitor research: most-viewed recent videos for a niche query.
+
+    Uses the connected channel's OAuth token, or a plain YOUTUBE_API_KEY env
+    var when set (public data only). Read-only: no views/likes/subs faked.
+    search.list costs ~100 quota units of the default 10,000/day."""
+    since = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    params = {"part": "snippet", "q": str(query)[:120], "type": "video",
+              "order": "viewCount", "publishedAfter": since,
+              "maxResults": str(min(limit, 25)), "safeSearch": "none"}
+    api_key = os.getenv("YOUTUBE_API_KEY", "").strip()
+    if not token and api_key:
+        params["key"] = api_key
+    elif not token:
+        raise YTError("No YouTube channel connected and no YOUTUBE_API_KEY set.")
+    body, _, _ = await _json("GET", f"{API}/search", token, params=params)
+    found = []
+    for i in body.get("items") or []:
+        vid = ((i.get("id") or {}).get("videoId") or "")
+        sn = i.get("snippet") or {}
+        if vid:
+            found.append({"video_id": vid, "title": sn.get("title") or "",
+                          "channel": sn.get("channelTitle") or "",
+                          "published": sn.get("publishedAt") or "",
+                          "url": f"https://youtu.be/{vid}", "views": None})
+    if found:
+        vparams = {"part": "statistics", "id": ",".join(f["video_id"] for f in found)}
+        if not token and api_key:
+            vparams["key"] = api_key
+        vbody, _, _ = await _json("GET", f"{API}/videos", token, params=vparams)
+        stats = {v["video_id"]: v for v in (video_row(i) for i in vbody.get("items") or [])}
+        for f in found:
+            f["views"] = (stats.get(f["video_id"]) or {}).get("views")
+    return sorted(found, key=lambda f: f.get("views") or 0, reverse=True)
+
+
 async def upload_video(token, path, size, body, content_type="video/mp4"):
     """Resumable upload. Returns the new video id."""
     import json as _json_mod
