@@ -76,6 +76,8 @@ class Post(Base):
     # waiting -> sending -> scheduled -> posted   (or failed / canceled)
     video_id: Mapped[str] = mapped_column(String(40), default="")
     thumb_name: Mapped[str] = mapped_column(String(200), default="")   # custom cover photo file, if any
+    thumb_data: Mapped[str] = mapped_column(Text, default="", server_default="")          # small base64 JPEG preview for cards
+    thumb_url: Mapped[str] = mapped_column(String(600), default="", server_default="")    # cover URL fetched from Facebook
     replace_of: Mapped[int] = mapped_column(Integer, default=0)         # old post id to cancel after this sends OK
     error: Mapped[str] = mapped_column(String(500), default="")
     created_at: Mapped[dt.datetime] = mapped_column(DateTime, default=utcnow, index=True)
@@ -156,6 +158,8 @@ class YTPost(Base):
     ai: Mapped[bool] = mapped_column(default=True)
     status: Mapped[str] = mapped_column(String(20), default="waiting", index=True)
     video_id: Mapped[str] = mapped_column(String(40), default="")
+    thumb_data: Mapped[str] = mapped_column(Text, default="", server_default="")          # small base64 JPEG preview for cards
+    thumb_url: Mapped[str] = mapped_column(String(600), default="", server_default="")
     error: Mapped[str] = mapped_column(String(500), default="")
     created_at: Mapped[dt.datetime] = mapped_column(DateTime, default=utcnow, index=True)
     sent_at: Mapped[dt.datetime | None] = mapped_column(DateTime, nullable=True)
@@ -470,7 +474,15 @@ def _upload_row(platform, post, owner_name, owner_pic):
     if post.video_id:
         link = (f"https://www.facebook.com/reel/{post.video_id}" if platform == "fb"
                 else f"https://youtu.be/{post.video_id}")
-    return {"platform": platform, "id": post.id, "owner": owner_name, "pic": owner_pic,
+    thumb = ""
+    if getattr(post, "thumb_data", ""):
+        thumb = "data:image/jpeg;base64," + post.thumb_data
+    elif getattr(post, "thumb_url", ""):
+        thumb = post.thumb_url
+    elif platform == "yt" and post.video_id:
+        thumb = f"https://i.ytimg.com/vi/{post.video_id}/hqdefault.jpg"
+    return {"platform": platform, "id": post.id, "owner": owner_name, "pic": owner_pic, "thumb": thumb,
+            "video_id": post.video_id or "",
             "title": title or (re.sub(r"\s*#\w+", "", caption.split("\n")[0]).strip()[:120] if caption else post.file_name),
             "caption": caption[:220], "file": post.file_name, "status": post.status,
             "scheduled_at": post.scheduled_at, "when_at": when, "link": link,

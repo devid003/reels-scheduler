@@ -98,22 +98,23 @@
 .item .note{color:var(--warn);font-size:12.5px;white-space:normal}
 .item .r{display:flex;gap:8px;align-items:center;justify-content:flex-end}
 .hist .t{color:var(--faint)}
-.upgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:14px;padding:4px 16px 16px}
-.upcard{border:1px solid rgba(168,85,247,.35);border-radius:16px;overflow:hidden;background:linear-gradient(180deg,#1b1030,#120a22);display:flex;flex-direction:column}
-.upthumb{position:relative;aspect-ratio:16/9;display:flex;align-items:center;justify-content:center;background:radial-gradient(120% 140% at 50% 0%,rgba(236,72,153,.35),rgba(20,8,38,.95) 70%);color:#f9a8d4;font-weight:800;font-size:15px;text-align:center;padding:12px}
-.upthumb .play{position:absolute;width:46px;height:46px;border-radius:50%;display:flex;align-items:center;justify-content:center;background:linear-gradient(135deg,#ec4899,#a855f7);color:#fff;font-size:17px;box-shadow:0 8px 22px rgba(236,72,153,.45)}
-.upbody{padding:12px 14px 14px;display:flex;flex-direction:column;gap:7px;flex:1}
-.upplat{font-size:12px;font-weight:800;color:#f472b6;letter-spacing:.04em;text-transform:uppercase}
-.uptitle{font-weight:800;font-size:15px;line-height:1.3;overflow-wrap:anywhere}
-.upcap{color:var(--muted);font-size:13px;overflow-wrap:anywhere}
-.upwhen{color:var(--time);font-size:13px;font-weight:700}
-.stbadge{align-self:flex-start;padding:4px 11px;border-radius:999px;font-size:11.5px;font-weight:850;letter-spacing:.07em;color:#fff}
+.upgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(185px,1fr));gap:10px;padding:2px 14px 14px}
+.upcard{border:1px solid rgba(168,85,247,.35);border-radius:13px;overflow:hidden;background:linear-gradient(180deg,#1b1030,#120a22);display:flex;flex-direction:column}
+.upthumb{position:relative;height:104px;display:flex;align-items:center;justify-content:center;background:radial-gradient(120% 140% at 50% 0%,rgba(236,72,153,.35),rgba(20,8,38,.95) 70%);color:#f9a8d4;font-weight:800;font-size:13px;text-align:center;padding:8px;overflow:hidden}
+.upthumb img.cover{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.upthumb img.avbig{width:52px;height:52px;border-radius:50%;object-fit:cover}
+.upthumb .play{position:absolute;width:32px;height:32px;border-radius:50%;display:flex;align-items:center;justify-content:center;background:linear-gradient(135deg,#ec4899,#a855f7);color:#fff;font-size:12px;box-shadow:0 6px 16px rgba(236,72,153,.45)}
+.upbody{padding:9px 11px 11px;display:flex;flex-direction:column;gap:4px;flex:1}
+.upplat{font-size:10.5px;font-weight:800;color:#f472b6;letter-spacing:.04em;text-transform:uppercase;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.uptitle{font-weight:800;font-size:13px;line-height:1.25;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.upcap{color:var(--muted);font-size:11.5px;line-height:1.35;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.upwhen{color:var(--time);font-size:11.5px;font-weight:700}
+.stbadge{align-self:flex-start;padding:2px 8px;border-radius:999px;font-size:9.5px;font-weight:850;letter-spacing:.07em;color:#fff}
 .stbadge.pend{background:linear-gradient(90deg,#ec4899,#a855f7)}
 .stbadge.post{background:linear-gradient(90deg,#059669,#34d399)}
-.upactions{display:flex;gap:8px;flex-wrap:wrap;margin-top:auto;padding-top:6px}
-.upactions .btn{flex:1}
-.upcard .editbox{margin:0 12px 12px}
-
+.upactions{display:flex;gap:6px;flex-wrap:wrap;margin-top:auto;padding-top:4px}
+.upactions .btn{flex:1;padding:5px 8px;font-size:12px}
+.upcard .editbox{margin:0 10px 10px}
 @media (max-width:1060px){.cols{grid-template-columns:1fr}.up{position:static}}
 @media (max-width:560px){.item{grid-template-columns:1fr auto}.item .t{grid-column:1/-1;font-size:14px}}
 </style>
@@ -188,7 +189,7 @@
         <div class="upgrid" aria-label="Pending uploads">
         {% for r in pend_cards %}
           <article class="upcard">
-            <div class="upthumb"><span>{{ r.owner }}</span><span class="play">▶</span></div>
+            <div class="upthumb">{% if r.thumb %}<img class="cover" src="{{ r.thumb }}" alt="Thumbnail" loading="lazy" onerror="this.remove()">{% elif r.pic %}<img class="avbig" src="{{ r.pic }}" alt="" onerror="this.remove()">{% else %}<span>{{ r.owner }}</span>{% endif %}<span class="play">▶</span></div>
             <div class="upbody">
               <div class="upplat">{{ '📘 Facebook' if r.platform == 'fb' else '▶ YouTube' }} · {{ r.owner }}</div>
               <span class="stbadge pend">PENDING</span>
@@ -235,7 +236,7 @@
         <div class="upgrid" aria-label="Posted uploads">
         {% for r in posted_cards %}
           <article class="upcard">
-            <div class="upthumb"><span>{{ r.owner }}</span><span class="play">▶</span></div>
+            <div class="upthumb">{% if r.thumb %}<img class="cover" src="{{ r.thumb }}" alt="Thumbnail" loading="lazy" onerror="this.remove()">{% elif r.pic %}<img class="avbig" src="{{ r.pic }}" alt="" onerror="this.remove()">{% else %}<span>{{ r.owner }}</span>{% endif %}<span class="play">▶</span></div>
             <div class="upbody">
               <div class="upplat">{{ '📘 Facebook' if r.platform == 'fb' else '▶ YouTube' }} · {{ r.owner }}</div>
               <span class="stbadge post">POSTED</span>

@@ -153,6 +153,21 @@ def normalize_thumbnail(body: bytes) -> bytes:
     except Exception as e:
         raise ValueError("not a readable image") from e
 
+def thumb_preview_b64(jpeg: bytes) -> str:
+    """Tiny base64 JPEG stored in DB so Pending/Posted cards show the actual
+    uploaded thumbnail (survives redeploys; full file is deleted after send)."""
+    from PIL import Image
+    try:
+        with Image.open(io.BytesIO(jpeg)) as im:
+            im = im.convert("RGB")
+            im.thumbnail((480, 480), Image.LANCZOS)
+            out = io.BytesIO()
+            im.save(out, "JPEG", quality=72, optimize=True)
+            return base64.b64encode(out.getvalue()).decode()
+    except Exception:
+        return ""
+
+
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 templates = Jinja2Templates(directory=os.path.join(os.path.dirname(__file__), "templates"))
 run = asyncio.to_thread
@@ -684,7 +699,7 @@ async def upload_thumb(request):
             os.remove(old["path"])
         except OSError:
             pass
-    u["thumb"] = {"path": path, "name": name}
+    u["thumb"] = {"path": path, "name": name, "preview": await run(thumb_preview_b64, body)}
     u["at"] = time.time()
     _save_meta(request.path_params["uid"], u)
     return JSONResponse({"ok": True, "name": name})
@@ -756,6 +771,7 @@ async def upload_done(request):
         rows.append({"page_id": p.id, "batch": uid, "file_name": u["name"], "caption": text,
                      "scheduled_at": when, "ai": ai, "status": "waiting",
                      "thumb_name": (u.get("thumb") or {}).get("name", ""),
+                     "thumb_data": (u.get("thumb") or {}).get("preview", ""),
                      "replace_of": replace_of if p.id == (old.page_id if replace_of else 0) else 0})
         plan.append({"page": p.name, "when": when_text(when)})
     if not rows:
@@ -924,6 +940,24 @@ def _day_title(iso: str) -> str:
     return d.strftime("%A, %B ") + str(d.day)
 
 
+async def _backfill_covers(cards: list) -> None:
+    """Old scheduled/posted FB posts have no stored thumbnail: fetch the cover
+    Facebook has and save its URL, so the card shows it next load."""
+    todo = [r for r in cards if r["platform"] == "fb" and not r.get("thumb") and r.get("video_id")][:12]
+    for r in todo:
+        try:
+            post = (await run(db.get_posts, [r["id"]]) or [None])[0]
+            page = await run(db.get_page, post.page_id) if post else None
+            token = dec(page.token_enc) if page else ""
+            if not token:
+                continue
+            url = await fb.video_cover(r["video_id"], token)
+            if url:
+                await run(db.update_post, r["id"], thumb_url=url)
+        except Exception:
+            log.warning("Cover backfill failed for post %s", r.get("id"))
+
+
 async def queue_page(request):
     if not authed(request):
         return redirect("/login")
@@ -954,6 +988,7 @@ async def queue_page(request):
                           ("caption_full", "hashtags", "at_local", "page_id")})
             pend_cards.append(r)
         posted_cards = [dict(r, when=when_text(r["when_at"])) for r in await db_call(db.posted_uploads)]
+        spawn(_backfill_covers(pend_cards + posted_cards))
     except Exception:
         # Never 500 the home page on a database hiccup: show it empty with a
         # clear warning (full traceback is in the Render logs).
@@ -1049,7 +1084,9 @@ async def post_edit(request):
                 except OSError:
                     pass
     await run(db.update_post, pid, caption=caption, scheduled_at=at,
-              thumb_name=(post.file_name.rsplit(".", 1)[0] + "-thumb.jpg") if thumb_bytes else post.thumb_name)
+              thumb_name=(post.file_name.rsplit(".", 1)[0] + "-thumb.jpg") if thumb_bytes else post.thumb_name,
+              thumb_data=(await run(thumb_preview_b64, thumb_bytes)) if thumb_bytes else post.thumb_data,
+              thumb_url="" if thumb_bytes else post.thumb_url)
     flash(request, "Updated" + (" on Facebook." if post.status == "scheduled" else "."))
     return redirect("/")
 
@@ -1311,7 +1348,8 @@ async def yt_upload_done(request):
     if not chosen:
         return JSONResponse({"ok": False, "msg": "Pick at least one channel."}, status_code=400)
     rows = [{"channel_id": c.id, "file_name": u["name"], "title": title, "scheduled_at": at,
-             "privacy": "private" if at else privacy, "ai": ai, "status": "waiting"} for c in chosen]
+             "privacy": "private" if at else privacy, "ai": ai, "status": "waiting",
+             "thumb_data": (u.get("thumb") or {}).get("preview", "")} for c in chosen]
     ids = await run(db.add_yt_posts, rows)
     thumb_path = (u.get("thumb") or {}).get("path", "")
     result = {"ok": True, "ids": ids,

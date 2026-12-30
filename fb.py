@@ -138,6 +138,19 @@ async def set_thumbnail(video_id: str, token: str, path: str) -> None:
         raise FBError("Facebook did not accept the thumbnail.")
 
 
+async def video_cover(video_id: str, token: str) -> str:
+    """Best cover image URL Facebook has for this video ('' if none)."""
+    r = await _call("GET", video_id,
+                    {"fields": "picture,thumbnails{uri,is_preferred,width,height}", "access_token": token})
+    thumbs = ((r.get("thumbnails") or {}).get("data")) or []
+    thumbs = [t for t in thumbs if t.get("uri")]
+    if thumbs:
+        thumbs.sort(key=lambda t: (bool(t.get("is_preferred")),
+                                   (t.get("width") or 0) * (t.get("height") or 0)), reverse=True)
+        return str(thumbs[0]["uri"])[:600]
+    return str(r.get("picture") or "")[:600]
+
+
 async def video_status(video_id: str, token: str) -> dict:
     r = await _call("GET", video_id, {"fields": "status,permalink_url", "access_token": token})
     return r
