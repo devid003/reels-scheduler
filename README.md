@@ -30,3 +30,15 @@ Notes:
 - Uploads use the resumable protocol; quota: a `videos.insert` costs ~1600 units of the default 10,000/day, so about 6 uploads/day per Google Cloud project until you request more quota.
 - Earnings come from YouTube Analytics `estimatedRevenue` (USD, last 28 days, delayed ~2 days by YouTube). Non-monetized channels return no revenue — the dashboard shows that honestly.
 - Tokens are encrypted with `SECRET_KEY` like Facebook tokens. Don't change `SECRET_KEY` later or you'll need to reconnect everything.
+
+## Uploads (up to 10 GB, chunked + resumable)
+
+Videos upload in 4 MB chunks streamed straight to a temp file on disk (never loaded into RAM),
+with progress, automatic retry on connection drops / server wake-up, and resume from the last
+saved byte — including after a server restart on the same instance (a redeploy wipes the temp
+disk, so that upload must restart). The ceiling is 10 GB (`MAX_VIDEO_MB`), but the real limit
+is free temp disk: if the file won't fit, the app says how many GB are free instead of failing
+mid-upload. Render's free-tier temp disk is small and the instance sleeps when idle, so very
+large files need a paid instance with enough disk and a fast, stable connection; keep the tab
+open while uploading. Facebook Reels are short/small — Facebook may reject very large files;
+10 GB is mainly useful for YouTube. Temp files are cleaned up after sending or after 3 hours.

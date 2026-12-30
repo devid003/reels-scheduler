@@ -101,7 +101,7 @@
   <h1>Queue</h1>
   <div class="cols">
     <section class="panel up" aria-labelledby="uh">
-      <div class="panel-h"><div><h2 id="uh">Add Reels</h2><p>9:16 videos, 3 to 90 seconds, up to {{ max_mb }} MB each.</p></div></div>
+      <div class="panel-h"><div><h2 id="uh">Add Reels</h2><p>9:16 videos, 3 to 90 seconds. Chunked upload up to 10 GB if the server disk has room — but Facebook Reels are short/small, so Facebook may reject very large files (10 GB is mainly for YouTube). Big files take a long time on slow internet; keep this tab open.</p></div></div>
       <div class="panel-b">
       {% if not has_pages %}
         <div class="empty" style="padding:10px 0">No Pages to post to yet. <a href="/pages">Connect a Facebook account</a> first.</div>
@@ -295,46 +295,93 @@
 
   function api(method,url,body,isJson){
     var h={'X-CSRF':CSRF}; if(isJson)h['Content-Type']='application/json';
-    return fetch(url,{method:method,credentials:'same-origin',headers:h,body:isJson?JSON.stringify(body):body})
-      .then(function(r){return r.json().catch(function(){return {ok:false,msg:'The server had a problem ('+r.status+').'};}).then(function(j){j._status=r.status;return j;});});
+    var ctl=('AbortController' in window)?new AbortController():null;
+    var timer=ctl?setTimeout(function(){ctl.abort();},180000):null;
+    return fetch(url,{method:method,credentials:'same-origin',headers:h,signal:ctl?ctl.signal:undefined,
+      body:isJson?JSON.stringify(body):body})
+      .then(function(r){if(timer)clearTimeout(timer);
+        return r.json().catch(function(){return {ok:false,msg:'The server had a problem ('+r.status+').'};})
+          .then(function(j){j._status=r.status;return j;});})
+      .catch(function(e){if(timer)clearTimeout(timer);throw e;});
   }
   function sleep(ms){return new Promise(function(r){setTimeout(r,ms);});}
+  /* Retry network drops / server waking up (Render free tier sleeps). Never surfaces raw "Failed to fetch". */
+  async function apiRetry(method,url,body,isJson,say,tries){
+    var last=null;
+    for(var i=0;i<(tries||6);i++){
+      try{var r=await api(method,url,body,isJson);
+        if(r.ok||(r._status>=400&&r._status<500&&r._status!==404&&r._status!==409))return r;
+        last=r;
+      }catch(e){last={ok:false,_status:0};}
+      if(i<(tries||6)-1){if(say)say('Connection hiccup / server waking up, retrying ('+(i+1)+')...');
+        await sleep(Math.min(2000*Math.pow(2,i),20000));}
+    }
+    return last||{ok:false,_status:0};
+  }
   async function sendFile(it,pages,when,ai,at){
     var el=it.el, bar=el.querySelector('.prog'), fill=bar.querySelector('i'), res=el.querySelector('.res');
     function say(t,bad){res.textContent=t;res.className='res'+(bad?' bad':'');}
-    it.sending=true; bar.hidden=false; say('Uploading...');
-    var f=it.file, init=await api('POST','/api/upload',{name:f.name,size:f.size},true);
-    if(!init.ok)throw new Error(init.msg||'Upload could not start.');
-    var off=0, step=init.chunk||8388608, tries=0;
+    it.sending=true; bar.hidden=false;
+    var f=it.file, key=f.name+'|'+f.size+'|'+(f.lastModified||0);
+    var savedId=it.uploadId||store('rsUp:'+key)||'';
+    say(savedId?'Resuming upload...':'Uploading...');
+    var init=await apiRetry('POST','/api/upload',{name:f.name,size:f.size,key:key,resume_id:savedId},true,say);
+    if(!init.ok)throw new Error(init.msg||'Could not reach the server to start the upload. '+
+      'Your caption, date and Page choices are kept — press Upload again to retry.');
+    it.uploadId=init.id; store('rsUp:'+key,init.id);
+    var off=init.have||0, step=init.chunk||4194304, stalls=0;
+    function prog(){var pc=f.size?Math.round(off/f.size*100):100;
+      fill.style.width=pc+'%';say('Uploading '+pc+'% ('+mb(off)+' / '+mb(f.size)+')');}
+    prog();
     while(off<f.size){
       var r;
       try{r=await api('PUT','/api/upload/'+init.id+'?offset='+off,f.slice(off,Math.min(off+step,f.size)),false);}
       catch(e){r={ok:false,_status:0};}
-      if(r.ok){off=r.have;tries=0;fill.style.width=Math.round(off/f.size*100)+'%';say('Uploading '+Math.round(off/f.size*100)+'%');continue;}
-      if(r._status===409&&typeof r.have==='number'){off=r.have;continue;}
-      if(r._status===0&&++tries<=4){say('Connection hiccup, retrying...');await sleep(1500*tries);continue;}
-      throw new Error(r.msg||'Upload stopped. Check your connection and try again.');
+      if(r.ok&&typeof r.have==='number'&&r.have>off){off=r.have;stalls=0;prog();continue;}
+      if(r._status===409&&typeof r.have==='number'){off=r.have;prog();continue;}
+      if(r._status===400||r._status===401||r._status===413)throw new Error(r.msg||'Upload stopped.');
+      if(++stalls<=8){
+        say('Connection hiccup at '+Math.round(off/f.size*100)+'%, resuming...');
+        await sleep(Math.min(2000*Math.pow(2,stalls-1),20000));
+        var st=await apiRetry('GET','/api/upload/'+init.id+'/status',null,false,null,3);
+        if(st.ok&&typeof st.have==='number')off=st.have;
+        else if(st._status===404){ /* server lost it: restart cleanly, keep caption/date/pages */
+          var re=await apiRetry('POST','/api/upload',{name:f.name,size:f.size,key:key},true,say);
+          if(re.ok){init.id=re.id;it.uploadId=re.id;store('rsUp:'+key,re.id);off=re.have||0;}
+        }
+        prog();continue;
+      }
+      throw new Error('Upload paused at '+Math.round(off/f.size*100)+'% ('+mb(off)+' / '+mb(f.size)+'). '+
+        'Check your connection, then press Upload again — it resumes from there and your caption, date and Page are kept.');
     }
-    if(it.thumbFile){
+    if(it.thumbFile&&!it.thumbDone){
       say('Uploading thumbnail...');
-      var tfd=new FormData(); tfd.append('thumb',it.thumbFile);
-      var tr=await fetch('/api/upload/'+init.id+'/thumb',{method:'POST',credentials:'same-origin',headers:{'X-CSRF':CSRF},body:tfd})
-        .then(function(r){return r.json().catch(function(){return {ok:false};});});
-      if(!tr.ok)say('Thumbnail didn\'t upload, continuing without it...');
+      for(var ti=0;ti<4&&!it.thumbDone;ti++){
+        try{var tfd=new FormData(); tfd.append('thumb',it.thumbFile);
+          var tr=await fetch('/api/upload/'+init.id+'/thumb',{method:'POST',credentials:'same-origin',
+            headers:{'X-CSRF':CSRF},body:tfd}).then(function(r){return r.json().catch(function(){return {ok:false};});});
+          if(tr.ok)it.thumbDone=true;
+        }catch(e){}
+        if(!it.thumbDone)await sleep(2000*(ti+1));
+      }
+      if(!it.thumbDone)say('Thumbnail didn\'t upload, continuing without it...');
     }
     say('Sending to Facebook...');
-    var done=await api('POST','/api/upload/'+init.id+'/done',{caption:el.querySelector('textarea').value,pages:pages,when:when,at:at||'',ai:ai},true);
-    if(!done.ok)throw new Error(done.msg||'Could not schedule it.');
+    var done=await apiRetry('POST','/api/upload/'+init.id+'/done',
+      {caption:el.querySelector('textarea').value,pages:pages,when:when,at:at||'',ai:ai},true,say);
+    if(!done.ok)throw new Error(done.msg||'Video is uploaded but scheduling did not confirm. Press Upload again — '+
+      'it will not re-upload or double-post.');
+    try{localStorage.removeItem('rsUp:'+key);}catch(e){}
     var plan=done.plan.map(function(p){return p.page+': '+p.when;}).join('; ');
     say((done.skipped&&done.skipped.length?'Skipped '+done.skipped.join('; ')+'. ':'')+'Sending to Facebook. '+plan);
     for(var k=0;k<240;k++){
       await sleep(3000);
-      var st=await fetch('/api/posts?ids='+done.ids.join(','),{credentials:'same-origin',cache:'no-store'}).then(function(r){return r.json();}).catch(function(){return null;});
-      if(!st||!st.posts)continue;
-      var left=st.posts.filter(function(p){return p.status==='waiting'||p.status==='sending';});
+      var st2=await fetch('/api/posts?ids='+done.ids.join(','),{credentials:'same-origin',cache:'no-store'}).then(function(r){return r.json();}).catch(function(){return null;});
+      if(!st2||!st2.posts)continue;
+      var left=st2.posts.filter(function(p){return p.status==='waiting'||p.status==='sending';});
       if(left.length)continue;
-      var bad=st.posts.filter(function(p){return p.status==='failed';});
-      var good=st.posts.filter(function(p){return p.status!=='failed';}).map(function(p){return p.page+' '+p.when;});
+      var bad=st2.posts.filter(function(p){return p.status==='failed';});
+      var good=st2.posts.filter(function(p){return p.status!=='failed';}).map(function(p){return p.page+' '+p.when;});
       say((good.length?'Scheduled on Facebook: '+good.join('; ')+'. ':'')+(bad.length?'Failed: '+bad.map(function(p){return p.page+' ('+p.error+')';}).join('; '):''),bad.length&&!good.length);
       return !bad.length;
     }
@@ -353,9 +400,12 @@
     for(var i=0;i<items.length;i++){
       var it=items[i]; if(it.done)continue;
       var at=when==='at'?it.el.querySelector('.d').value+'T'+it.el.querySelector('.tm').value:'';
-      try{ if(!await sendFile(it,pages,when,$('ai').checked,at))allOk=false; }
-      catch(err){allOk=false;var res=it.el.querySelector('.res');res.textContent=err.message;res.className='res bad';}
-      it.done=true; it.sending=false;
+      try{ if(!await sendFile(it,pages,when,$('ai').checked,at))allOk=false; it.done=true; }
+      catch(err){allOk=false;var res=it.el.querySelector('.res');
+        res.textContent=/failed to fetch/i.test(err.message||'')
+          ?'Could not reach the server (it may be waking up). Press Upload again to resume — caption, date and Page are kept.'
+          :err.message;res.className='res bad';}
+      it.sending=false;
     }
     busy=false; label();
     if(allOk){msg.style.color='var(--ok)';msg.textContent='All done. Updating the queue...';setTimeout(function(){location.reload();},1800);}

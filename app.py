@@ -46,8 +46,9 @@ ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "")
 SECRET_KEY = os.getenv("SECRET_KEY", "") or secrets.token_hex(32)
 TZ = ZoneInfo(os.getenv("TIMEZONE", "Asia/Manila"))
 UPLOAD_DIR = os.getenv("UPLOAD_DIR", "/tmp/reels-uploads")
-MAX_VIDEO = int(os.getenv("MAX_VIDEO_MB", "500")) * 1024 * 1024
-CHUNK_MAX = 9 * 1024 * 1024
+MAX_VIDEO = int(os.getenv("MAX_VIDEO_MB", "10240")) * 1024 * 1024  # 10 GB ceiling (disk permitting)
+CHUNK = 4 * 1024 * 1024          # small enough for slow uplinks / Render proxy, streamed to disk
+CHUNK_MAX = CHUNK + 1024 * 1024
 DAILY_LIMIT = 30           # Facebook: 30 Reels per Page per 24 hours through apps
 LEAD_MIN = 20              # first free time must be at least this many minutes away
 MAX_DAYS = 28              # Facebook schedules Reels up to about a month ahead
@@ -393,6 +394,10 @@ def _cleanup_files(max_age: int = 3 * 3600) -> None:
                     os.remove(thumb["path"])
                 except OSError:
                     pass
+            try:
+                os.remove(_meta_path(uid))
+            except OSError:
+                pass
     try:
         for name in os.listdir(UPLOAD_DIR):
             path = os.path.join(UPLOAD_DIR, name)
@@ -402,6 +407,76 @@ def _cleanup_files(max_age: int = 3 * 3600) -> None:
         pass
 
 
+def _meta_path(uid: str) -> str:
+    return os.path.join(UPLOAD_DIR, uid + ".meta.json")
+
+
+def _save_meta(uid: str, u: dict) -> None:
+    try:
+        tmp = _meta_path(uid) + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump({k: u.get(k) for k in ("name", "size", "path", "at", "key", "thumb", "done")}, f)
+        os.replace(tmp, _meta_path(uid))
+    except OSError:
+        pass
+
+
+def _get_upload(uid: str):
+    """In-memory upload, or recovered from its sidecar after a server restart
+    (same Render instance keeps /tmp; a redeploy wipes it and resume is impossible)."""
+    if not re.fullmatch(r"[A-Za-z0-9_\-]{8,40}", uid or ""):
+        return None
+    u = UPLOADS.get(uid)
+    if u is not None:
+        return u
+    try:
+        with open(_meta_path(uid)) as f:
+            u = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(u, dict) or not u.get("path") or not os.path.exists(u["path"]):
+        return None
+    u.setdefault("at", time.time())
+    UPLOADS[uid] = u
+    return u
+
+
+def _find_resume(name: str, size: int, key: str):
+    """Existing incomplete upload of the same file (name+size+lastModified key)."""
+    if not key:
+        return None, None
+    try:
+        names = os.listdir(UPLOAD_DIR)
+    except OSError:
+        return None, None
+    for fn in names:
+        if not fn.endswith(".meta.json"):
+            continue
+        uid = fn[:-10]
+        u = _get_upload(uid)
+        if u and not u.get("done") and u.get("key") == key and u.get("size") == size and u.get("name") == name:
+            return uid, u
+    return None, None
+
+
+def _have(u: dict) -> int:
+    try:
+        return os.path.getsize(u["path"])
+    except OSError:
+        return 0
+
+
+async def upload_status(request):
+    if not api_ok(request):
+        return JSONResponse({"ok": False, "msg": "Log in again."}, status_code=401)
+    u = _get_upload(request.path_params["uid"])
+    if u is None:
+        return JSONResponse({"ok": False, "msg": "Upload not found on the server (it may have restarted). "
+                                                 "Press upload again to restart it."}, status_code=404)
+    return JSONResponse({"ok": True, "have": _have(u), "size": u["size"], "chunk": CHUNK,
+                         "done": bool(u.get("done"))})
+
+
 async def upload_init(request):
     if not api_ok(request):
         return JSONResponse({"ok": False, "msg": "Log in again."}, status_code=401)
@@ -409,42 +484,72 @@ async def upload_init(request):
         data = json.loads(await request.body())
         name = re.sub(r"[^\w .()\-]+", "", str(data.get("name", "video.mp4")))[:120] or "video.mp4"
         size = int(data.get("size", 0))
+        key = str(data.get("key", ""))[:200]
+        resume_id = str(data.get("resume_id", ""))[:60]
     except (ValueError, TypeError):
         return JSONResponse({"ok": False, "msg": "Bad request."}, status_code=400)
     if size <= 0:
         return JSONResponse({"ok": False, "msg": "That file is empty."}, status_code=400)
     if size > MAX_VIDEO:
-        return JSONResponse({"ok": False, "msg": f"That video is over {MAX_VIDEO // 1024 // 1024} MB."}, status_code=413)
-    free = shutil.disk_usage(UPLOAD_DIR).free
-    if size > free - 200 * 1024 * 1024:
-        return JSONResponse({"ok": False, "msg": "The server is out of space right now. Wait a few minutes."}, status_code=507)
+        return JSONResponse({"ok": False, "msg": f"That video is over the {MAX_VIDEO // 1024 // 1024 // 1024} GB limit."},
+                            status_code=413)
     _cleanup_files()
+    # Resume the same file instead of starting over (retry / server restart).
+    uid, u = (resume_id, _get_upload(resume_id)) if resume_id else (None, None)
+    if not u or u.get("done") or u.get("size") != size or u.get("name") != name:
+        uid, u = _find_resume(name, size, key)
+    if u:
+        u["at"] = time.time()
+        _save_meta(uid, u)
+        return JSONResponse({"ok": True, "id": uid, "chunk": CHUNK, "have": _have(u), "resumed": _have(u) > 0})
+    free = shutil.disk_usage(UPLOAD_DIR).free
+    if size > free - int(os.getenv("UPLOAD_RESERVE_MB", "50")) * 1024 * 1024:
+        return JSONResponse({"ok": False, "msg": f"Not enough free disk on the server for this "
+                                                 f"{size / 1073741824:.1f} GB file right now "
+                                                 f"({free / 1073741824:.1f} GB free). Render's temp disk is "
+                                                 "limited; try a smaller file or wait for other uploads to clear."},
+                            status_code=507)
     uid = secrets.token_urlsafe(12)
     path = os.path.join(UPLOAD_DIR, uid + ".mp4")
-    open(path, "wb").close()
-    UPLOADS[uid] = {"name": name, "size": size, "path": path, "at": time.time()}
-    return JSONResponse({"ok": True, "id": uid, "chunk": 8 * 1024 * 1024})
+    try:
+        open(path, "wb").close()
+    except OSError:
+        return JSONResponse({"ok": False, "msg": "The server could not create the upload file. Try again."},
+                            status_code=507)
+    UPLOADS[uid] = {"name": name, "size": size, "path": path, "at": time.time(), "key": key}
+    _save_meta(uid, UPLOADS[uid])
+    return JSONResponse({"ok": True, "id": uid, "chunk": CHUNK, "have": 0, "resumed": False})
 
 
 async def upload_chunk(request):
     if not api_ok(request):
         return JSONResponse({"ok": False, "msg": "Log in again."}, status_code=401)
-    u = UPLOADS.get(request.path_params["uid"])
+    u = _get_upload(request.path_params["uid"])
     if u is None:
-        return JSONResponse({"ok": False, "msg": "The server restarted. Upload this video again."}, status_code=404)
+        return JSONResponse({"ok": False, "msg": "Upload not found on the server (it may have restarted). "
+                                                 "Press upload again to resume or restart it."}, status_code=404)
     offset = parse_int(request.query_params.get("offset"))
-    have = os.path.getsize(u["path"])
+    have = _have(u)
     if offset != have:
+        # Lost response / partial chunk: tell the client the real offset so it resumes there.
         return JSONResponse({"ok": False, "have": have}, status_code=409)
     got = 0
-    with open(u["path"], "ab") as f:
-        async for part in request.stream():
-            got += len(part)
-            if got > CHUNK_MAX or have + got > u["size"]:
-                f.truncate(have)
-                return JSONResponse({"ok": False, "msg": "Bad chunk."}, status_code=400)
-            f.write(part)
+    try:
+        with open(u["path"], "ab") as f:      # streamed to disk, never held in RAM
+            async for part in request.stream():
+                got += len(part)
+                if got > CHUNK_MAX or have + got > u["size"]:
+                    f.truncate(have)
+                    return JSONResponse({"ok": False, "msg": "Bad chunk."}, status_code=400)
+                f.write(part)
+            f.flush()
+    except OSError:
+        log.exception("Upload chunk write failed")
+        return JSONResponse({"ok": False, "have": _have(u),
+                             "msg": "The server disk could not save that piece. Press upload to resume."},
+                            status_code=507)
     u["at"] = time.time()
+    _save_meta(request.path_params["uid"], u)
     return JSONResponse({"ok": True, "have": have + got})
 
 
@@ -452,9 +557,10 @@ async def upload_thumb(request):
     """Optional custom cover photo for one uploaded video (small, single shot, no chunking needed)."""
     if not api_ok(request):
         return JSONResponse({"ok": False, "msg": "Log in again."}, status_code=401)
-    u = UPLOADS.get(request.path_params["uid"])
+    u = _get_upload(request.path_params["uid"])
     if u is None:
-        return JSONResponse({"ok": False, "msg": "The server restarted. Upload the video again."}, status_code=404)
+        return JSONResponse({"ok": False, "msg": "Upload not found on the server. Press upload again."},
+                            status_code=404)
     form = await request.form()
     file = form.get("thumb")
     if file is None or not getattr(file, "filename", ""):
@@ -480,6 +586,7 @@ async def upload_thumb(request):
             pass
     u["thumb"] = {"path": path, "name": name}
     u["at"] = time.time()
+    _save_meta(request.path_params["uid"], u)
     return JSONResponse({"ok": True, "name": name})
 
 
@@ -488,11 +595,15 @@ async def upload_done(request):
     if not api_ok(request):
         return JSONResponse({"ok": False, "msg": "Log in again."}, status_code=401)
     uid = request.path_params["uid"]
-    u = UPLOADS.get(uid)
+    u = _get_upload(uid)
     if u is None:
-        return JSONResponse({"ok": False, "msg": "The server restarted. Upload this video again."}, status_code=404)
-    if os.path.getsize(u["path"]) != u["size"]:
-        return JSONResponse({"ok": False, "msg": "The upload didn't finish. Try again."}, status_code=400)
+        return JSONResponse({"ok": False, "msg": "Upload not found on the server. Press upload again."},
+                            status_code=404)
+    if u.get("done"):                     # retry after a lost response: same result, no duplicate posts
+        return JSONResponse(u["done"])
+    if _have(u) != u["size"]:
+        return JSONResponse({"ok": False, "have": _have(u),
+                             "msg": "The upload didn't finish yet. Press upload to resume it."}, status_code=400)
     try:
         data = json.loads(await request.body())
         page_ids = [int(x) for x in data.get("pages", [])][:200]
@@ -542,9 +653,12 @@ async def upload_done(request):
     ids = await run(db.add_posts, rows)
     RUNNING.update(ids)
     thumb_path = (u.get("thumb") or {}).get("path", "")
+    result = {"ok": True, "ids": ids, "plan": plan, "skipped": skipped}
+    u["done"] = result
+    _save_meta(uid, u)
     UPLOADS.pop(uid, None)
     spawn(_send(u["path"], u["size"], ids, thumb_path))
-    return JSONResponse({"ok": True, "ids": ids, "plan": plan, "skipped": skipped})
+    return JSONResponse(result)
 
 
 def _fb_problem(e: "fb.FBError") -> str:
@@ -928,11 +1042,15 @@ async def yt_upload_done(request):
     if not api_ok(request):
         return JSONResponse({"ok": False, "msg": "Log in again."}, status_code=401)
     uid = request.path_params["uid"]
-    u = UPLOADS.get(uid)
+    u = _get_upload(uid)
     if u is None:
-        return JSONResponse({"ok": False, "msg": "The server restarted. Upload this video again."}, status_code=404)
-    if os.path.getsize(u["path"]) != u["size"]:
-        return JSONResponse({"ok": False, "msg": "The upload didn't finish. Try again."}, status_code=400)
+        return JSONResponse({"ok": False, "msg": "Upload not found on the server. Press upload again."},
+                            status_code=404)
+    if u.get("done"):
+        return JSONResponse(u["done"])
+    if _have(u) != u["size"]:
+        return JSONResponse({"ok": False, "have": _have(u),
+                             "msg": "The upload didn't finish yet. Press upload to resume it."}, status_code=400)
     try:
         data = json.loads(await request.body())
         chan_ids = [int(x) for x in data.get("channels", [])][:20]
@@ -963,10 +1081,13 @@ async def yt_upload_done(request):
              "privacy": "private" if at else privacy, "ai": ai, "status": "waiting"} for c in chosen]
     ids = await run(db.add_yt_posts, rows)
     thumb_path = (u.get("thumb") or {}).get("path", "")
+    result = {"ok": True, "ids": ids,
+              "plan": [f"{c.name} ({when_text(at) if at else privacy})" for c in chosen]}
+    u["done"] = result
+    _save_meta(uid, u)
     UPLOADS.pop(uid, None)
     spawn(_send_yt(u["path"], u["size"], ids, title, desc, tags, thumb_path))
-    return JSONResponse({"ok": True, "ids": ids,
-                         "plan": [f"{c.name} ({when_text(at) if at else privacy})" for c in chosen]})
+    return JSONResponse(result)
 
 
 async def _send_yt(path, size, ids, title, desc, tags, thumb_path=""):
@@ -1861,6 +1982,7 @@ routes = [
     Route("/fb/callback", fb_callback),
     Route("/api/upload", upload_init, methods=["POST"]),
     Route("/api/upload/{uid}", upload_chunk, methods=["PUT"]),
+    Route("/api/upload/{uid}/status", upload_status),
     Route("/api/upload/{uid}/thumb", upload_thumb, methods=["POST"]),
     Route("/api/upload/{uid}/done", upload_done, methods=["POST"]),
     Route("/api/posts", posts_api),

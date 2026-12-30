@@ -34,7 +34,7 @@ input[type=datetime-local],input[type=file]{width:100%;background:var(--bg);bord
 </div>
 
 <div class="grid">
-<section class="panel"><div class="panel-h"><div><h2>Upload / schedule</h2><p>Not made for kids. AI disclosure on by default.</p></div></div>
+<section class="panel"><div class="panel-h"><div><h2>Upload / schedule</h2><p>Not made for kids. AI disclosure on by default. Chunked upload up to 10 GB if the server disk has room (Render temp disk is limited, so very large files may be refused with the free-space amount). Keep this tab open; a dropped connection resumes automatically.</p></div></div>
 <div class="panel-b">
 {% if not channels %}<div class="empty">No channel connected yet.</div>{% else %}
 <form id="ytform" autocomplete="off">
@@ -108,23 +108,65 @@ if(form)form.addEventListener('submit',async function(e){
     var h={'X-CSRF':CSRF}; if(json)h['Content-Type']='application/json';
     var r=await fetch(url,{method:method,headers:h,body:json?JSON.stringify(body):body});
     var j=await r.json().catch(function(){return {ok:false,msg:'Server error '+r.status};});
-    if(!j.ok)throw new Error(j.msg||'Failed'); return j;
+    j._status=r.status; return j;
+  }
+  function sleep(ms){return new Promise(function(r){setTimeout(r,ms);});}
+  async function apiRetry(method,url,body,json){
+    var last=null;
+    for(var i=0;i<6;i++){
+      try{var r=await api(method,url,body,json);
+        if(r.ok||(r._status>=400&&r._status<500&&r._status!==404&&r._status!==409))return r;
+        last=r;
+      }catch(e){last={ok:false,_status:0};}
+      if(i<5){msg.textContent='Connection hiccup / server waking up, retrying ('+(i+1)+')...';
+        await sleep(Math.min(2000*Math.pow(2,i),20000));}
+    }
+    return last||{ok:false,_status:0};
   }
   try{
-    var init=await api('POST','/api/upload',{name:f.name,size:f.size},true), off=0, step=init.chunk||8388608;
-    while(off<f.size){var r=await api('PUT','/api/upload/'+init.id+'?offset='+off,f.slice(off,Math.min(off+step,f.size)));
-      off=r.have; fill.style.width=Math.round(off/f.size*100)+'%'; msg.textContent='Uploading '+Math.round(off/f.size*100)+'%';}
+    var key=f.name+'|'+f.size+'|'+(f.lastModified||0), savedId='';
+    try{savedId=localStorage.getItem('rsUp:'+key)||'';}catch(e){}
+    var init=await apiRetry('POST','/api/upload',{name:f.name,size:f.size,key:key,resume_id:savedId},true);
+    if(!init.ok)throw new Error(init.msg||'Could not reach the server to start the upload. Press Upload again to retry.');
+    try{localStorage.setItem('rsUp:'+key,init.id);}catch(e){}
+    var off=init.have||0, step=init.chunk||4194304, stalls=0;
+    function prog(){var pc=f.size?Math.round(off/f.size*100):100;
+      fill.style.width=pc+'%';msg.textContent='Uploading '+pc+'%';}
+    prog();
+    while(off<f.size){
+      var r;
+      try{r=await api('PUT','/api/upload/'+init.id+'?offset='+off,f.slice(off,Math.min(off+step,f.size)));}
+      catch(e){r={ok:false,_status:0};}
+      if(r.ok&&typeof r.have==='number'&&r.have>off){off=r.have;stalls=0;prog();continue;}
+      if(r._status===409&&typeof r.have==='number'){off=r.have;prog();continue;}
+      if(r._status===400||r._status===401||r._status===413)throw new Error(r.msg||'Upload stopped.');
+      if(++stalls<=8){
+        msg.textContent='Connection hiccup at '+Math.round(off/f.size*100)+'%, resuming...';
+        await sleep(Math.min(2000*Math.pow(2,stalls-1),20000));
+        var st=await apiRetry('GET','/api/upload/'+init.id+'/status',null,false);
+        if(st.ok&&typeof st.have==='number')off=st.have;
+        prog();continue;
+      }
+      throw new Error('Upload paused at '+Math.round(off/f.size*100)+'%. Press Upload again to resume from there.');
+    }
     var tf=document.getElementById('thumb').files[0];
-    if(tf){var fd=new FormData(); fd.append('thumb',tf);
-      await fetch('/api/upload/'+init.id+'/thumb',{method:'POST',headers:{'X-CSRF':CSRF},body:fd});}
+    if(tf){for(var ti=0;ti<4;ti++){
+      try{var fd=new FormData(); fd.append('thumb',tf);
+        var tr=await fetch('/api/upload/'+init.id+'/thumb',{method:'POST',headers:{'X-CSRF':CSRF},body:fd});
+        if(tr.ok)break;
+      }catch(e){}
+      await sleep(2000*(ti+1));
+    }}
     msg.textContent='Sending to YouTube…';
-    var done=await api('POST','/api/yt/upload/'+init.id+'/done',{
+    var done=await apiRetry('POST','/api/yt/upload/'+init.id+'/done',{
       channels:chans,title:document.getElementById('title').value,description:document.getElementById('desc').value,
       tags:document.getElementById('tags').value,at:document.getElementById('at').value,
       privacy:document.getElementById('privacy').value,ai:document.getElementById('ai').checked},true);
+    if(!done.ok)throw new Error(done.msg||'Video uploaded but scheduling did not confirm. Press Upload again — no re-upload or double-post.');
+    try{localStorage.removeItem('rsUp:'+key);}catch(e){}
     msg.textContent='Queued for '+done.plan.join(', ')+'. Refresh in a bit / watch Recent uploads.';
     setTimeout(function(){location.reload();},4000);
-  }catch(err){msg.textContent=err.message; go.disabled=false;}
+  }catch(err){msg.textContent=/failed to fetch/i.test(err.message||'')?'Could not reach the server (it may be waking up). Press Upload again to resume.':err.message; go.disabled=false;}
 });
 </script>
 {% endblock %}
