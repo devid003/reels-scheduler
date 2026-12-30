@@ -9,11 +9,14 @@ SCRIPT = textwrap.dedent("""
     from starlette.testclient import TestClient
     import app
     with TestClient(app.app, raise_server_exceptions=False) as c:
-        r = c.get('/profile.jpg')  # public: login + favicon use it pre sign-in
+        r = c.get('/profile.jpg')  # public: login uses full photo pre sign-in
         assert r.status_code == 200 and r.headers['content-type'].startswith('image/jpeg')
         assert r.content[0] == 0xFF and r.content[1] == 0xD8 and len(r.content) > 5000
+        r = c.get('/favicon.jpg')  # square, full photo contained
+        assert r.status_code == 200 and r.headers['content-type'].startswith('image/jpeg')
         r = c.get('/login')
-        assert '/profile.jpg' in r.text and 'rel="icon"' in r.text
+        assert '/profile.jpg' in r.text and 'href="/favicon.jpg"' in r.text
+        assert 'object-fit:contain' in r.text  # full photo, no crop
         csrf = re.search(r'name="csrf" value="([^"]+)"', r.text).group(1)
         assert c.post('/login', data={'password':'pw','csrf':csrf},
                       follow_redirects=False).status_code == 303

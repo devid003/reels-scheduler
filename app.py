@@ -744,8 +744,14 @@ async def health(request):
 
 
 async def profile_photo(request):
-    # Public on purpose: the login page and favicon use it before sign-in.
+    # Public on purpose: the login page uses it before sign-in. Full photo.
     return Response(profile_img.PROFILE_JPEG, media_type="image/jpeg",
+                    headers={"Cache-Control": "public, max-age=604800"})
+
+
+async def favicon_photo(request):
+    # Square, full photo contained (no crop), for the browser tab icon.
+    return Response(profile_img.FAVICON_JPEG, media_type="image/jpeg",
                     headers={"Cache-Control": "public, max-age=604800"})
 
 
@@ -1714,6 +1720,7 @@ routes = [
     Route("/api/analytics/state", analytics_state),
     Route("/health", health),
     Route("/profile.jpg", profile_photo),
+    Route("/favicon.jpg", favicon_photo),
     Route("/privacy", privacy_page),
     Route("/data-deletion", deletion_page),
 ]
