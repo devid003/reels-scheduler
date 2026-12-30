@@ -2,6 +2,7 @@
 {% block title %}Queue | Dav3sss{% endblock %}
 {% block head %}
 <style>
+[hidden]{display:none!important}
 .cols{display:grid;grid-template-columns:420px minmax(0,1fr);gap:22px;align-items:start}
 .up{position:sticky;top:80px}
 .drop{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;text-align:center;border:1.5px dashed var(--line2);border-radius:12px;
@@ -194,8 +195,8 @@
               <label>Hashtags<input name="hashtags" value="{{ r.hashtags }}" placeholder="#kwento #storytime"></label>
               <label>Date &amp; time (Asia/Manila)<input type="datetime-local" name="at" value="{{ r.at_local }}" required></label>
               <div class="row" style="gap:8px">
-                <button type="button" class="btn sm" onclick="var e=this.closest('form').querySelector('.thumbfield');e.hidden=!e.hidden">Change thumbnail</button>
-                <button type="button" class="btn sm" onclick="var e=this.closest('form').querySelector('.replacefield');e.hidden=!e.hidden">Replace video</button>
+                <button type="button" class="btn sm" aria-expanded="false" onclick="var e=this.closest('form').querySelector('.thumbfield');e.hidden=!e.hidden;this.setAttribute('aria-expanded',String(!e.hidden))">Change thumbnail</button>
+                <button type="button" class="btn sm" aria-expanded="false" onclick="var e=this.closest('form').querySelector('.replacefield');e.hidden=!e.hidden;this.setAttribute('aria-expanded',String(!e.hidden))">Replace video</button>
               </div>
               <label class="thumbfield" hidden>New thumbnail<input type="file" name="thumb" accept="image/jpeg,image/png,image/webp,image/gif,image/bmp,image/avif"></label>
               <label class="replacefield" hidden>Replace video<input type="file" class="replacevid" accept="video/*"></label>
