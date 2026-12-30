@@ -32,6 +32,7 @@ from starlette.responses import JSONResponse, PlainTextResponse, RedirectRespons
 from starlette.routing import Route
 from starlette.templating import Jinja2Templates
 
+import bg_img
 import db
 import fb
 import profile_img
@@ -747,6 +748,12 @@ async def health(request):
 async def profile_photo(request):
     # Public on purpose: the login page uses it before sign-in. Full photo.
     return Response(profile_img.PROFILE_JPEG, media_type="image/jpeg",
+                    headers={"Cache-Control": "public, max-age=604800"})
+
+
+async def bg_photo(request):
+    # Samurai animated-background image (public: login page uses it too).
+    return Response(bg_img.BG_JPEG, media_type="image/jpeg",
                     headers={"Cache-Control": "public, max-age=604800"})
 
 
@@ -1866,6 +1873,7 @@ routes = [
     Route("/health", health),
     Route("/profile.jpg", profile_photo),
     Route("/favicon.jpg", favicon_photo),
+    Route("/bg.jpg", bg_photo),
     Route("/privacy", privacy_page),
     Route("/data-deletion", deletion_page),
 ]

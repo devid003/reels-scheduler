@@ -56,8 +56,14 @@ SCRIPT = textwrap.dedent("""
         csrf = re.search(r'name="csrf" value="([^"]+)"', r.text).group(1)
         assert c.post('/login', data={'password': 'pw', 'csrf': csrf},
                       follow_redirects=False).status_code == 303
+        r = c.get('/bg.jpg')  # samurai background, public for login
+        assert r.status_code == 200 and r.headers['content-type'].startswith('image/jpeg')
+        assert len(r.content) > 10000
         r = c.get('/')
         assert 'Upload Reels once' not in r.text  # subtitle removed
+        assert 'samurai-pan' in r.text and '/bg.jpg' in r.text
+        assert 'class="pend-badge"' in r.text and 'badge go' not in r.text
+        assert 'prefers-reduced-motion' in r.text
         r = c.get('/warmup')
         assert 'AI auto warm-up' in r.text and 'Last AI run' in r.text
         assert 'Next AI run' in r.text and 'Render free tier sleeps' in r.text
