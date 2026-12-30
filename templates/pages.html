@@ -84,7 +84,7 @@ div.f{font-size:13px;font-weight:600;color:var(--soft)}
           {% for a in accounts %}
           <div class="acc">
             <div class="n"><b>{{ a.name }}</b>
-              {% if a.problem %}<span class="small" style="color:var(--bad)">{{ a.problem }}</span>{% else %}<span class="small muted">Connected {{ a.connected_at.strftime('%b %d, %Y') }}</span>{% endif %}</div>
+              {% if a.problem %}<span class="small" style="color:var(--bad)">{{ a.problem }}</span>{% else %}<span class="small muted">Connected {{ a.connected_at.strftime('%b %d, %Y') if a.connected_at else '' }}</span>{% endif %}</div>
             <form method="post" action="/accounts/remove" class="inline" data-q="Remove {{ a.name }}? Its Pages stop posting until you connect it again." onsubmit="return confirm(this.dataset.q)">
               <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="id" value="{{ a.id }}"><button class="btn sm bad">Remove</button></form>
           </div>

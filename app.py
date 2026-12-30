@@ -56,6 +56,17 @@ os.makedirs(UPLOAD_DIR, exist_ok=True)
 templates = Jinja2Templates(directory=os.path.join(os.path.dirname(__file__), "templates"))
 run = asyncio.to_thread
 
+
+async def db_call(fn, *args):
+    """DB call with one self-heal retry: re-run migrations (creates missing
+    yt_* tables/columns on an old database) and try again before failing."""
+    try:
+        return await run(fn, *args)
+    except Exception:
+        log.exception("Database call %s failed; re-running migrations and retrying", getattr(fn, "__name__", fn))
+        await run(db.init)
+        return await run(fn, *args)
+
 _fernet = Fernet(base64.urlsafe_b64encode(hashlib.sha256((SECRET_KEY + "|fb-tokens").encode()).digest()))
 
 
@@ -658,21 +669,29 @@ def _day_title(iso: str) -> str:
 async def queue_page(request):
     if not authed(request):
         return redirect("/login")
-    await _mark_stale()
-    spawn(_check_live())
-    pages = await run(db.list_pages)
-    by_id = {p.id: p for p in pages}
-    accounts = {a.id: a.name for a in await run(db.list_accounts)}
-    usable = [p for p in pages if p.active and not p.gone and p.token_enc]
-    groups: dict = {}
-    for p in usable:
-        groups.setdefault(accounts.get(p.account_id, "Facebook"), []).append(
-            {"id": p.id, "name": p.name, "pic": p.picture, "slots": bool(parse_slots(p.slots)[0])})
-    days: dict = {}
-    for post in await run(db.upcoming_posts):
-        r = _post_row(post, by_id)
-        days.setdefault(r["day"], []).append(r)
-    recent = [_post_row(x, by_id) for x in await run(db.recent_posts)]
+    try:
+        await _mark_stale()
+        spawn(_check_live())
+        pages = await db_call(db.list_pages)
+        by_id = {p.id: p for p in pages}
+        accounts = {a.id: a.name for a in await db_call(db.list_accounts)}
+        usable = [p for p in pages if p.active and not p.gone and p.token_enc]
+        groups: dict = {}
+        for p in usable:
+            groups.setdefault(accounts.get(p.account_id, "Facebook"), []).append(
+                {"id": p.id, "name": p.name, "pic": p.picture, "slots": bool(parse_slots(p.slots)[0])})
+        days: dict = {}
+        for post in await db_call(db.upcoming_posts):
+            r = _post_row(post, by_id)
+            days.setdefault(r["day"], []).append(r)
+        recent = [_post_row(x, by_id) for x in await db_call(db.recent_posts)]
+    except Exception:
+        # Never 500 the home page on a database hiccup: show it empty with a
+        # clear warning (full traceback is in the Render logs).
+        log.exception("Queue page database load failed")
+        flash(request, "Database is not answering right now, so your Pages/queue could not load. "
+                       "Check DATABASE_URL on Render, then reload.")
+        groups, days, recent, usable = {}, {}, [], []
     return page(request, "queue.html", groups=groups, days=[(_day_title(k), v) for k, v in days.items()],
                 recent=recent, tz=str(TZ.key), has_pages=bool(usable), max_mb=MAX_VIDEO // 1024 // 1024,
                 max_days=MAX_DAYS)
@@ -739,8 +758,16 @@ def yt_redirect_uri(request) -> str:
 async def youtube_page(request):
     if not authed(request):
         return redirect("/login")
-    return page(request, "youtube.html", channels=await run(db.list_yt_channels),
-                posts=await run(db.recent_yt_posts), ready=yt.configured(),
+    try:
+        channels = await db_call(db.list_yt_channels)
+        posts = await db_call(db.recent_yt_posts)
+    except Exception:
+        log.exception("YouTube page database load failed")
+        flash(request, "Database is not answering right now, so YouTube channels could not load. "
+                       "Check DATABASE_URL on Render, then reload.")
+        channels, posts = [], []
+    return page(request, "youtube.html", channels=channels,
+                posts=posts, ready=yt.configured(),
                 redirect_uri=yt_redirect_uri(request), tz=str(TZ.key))
 
 
@@ -777,10 +804,16 @@ async def yt_callback(request):
         return redirect("/youtube")
     expires = db.utcnow() + dt.timedelta(seconds=int(tok.get("expires_in") or 3600))
     names = []
-    for row in found:
-        ch, _ = await run(db.save_yt_channel, row, enc(tok["access_token"]),
-                          enc(tok["refresh_token"]) if tok.get("refresh_token") else "", expires)
-        names.append(ch.name)
+    try:
+        for row in found:
+            ch, _ = await db_call(db.save_yt_channel, row, enc(tok["access_token"]),
+                                  enc(tok["refresh_token"]) if tok.get("refresh_token") else "", expires)
+            names.append(ch.name)
+    except Exception:
+        log.exception("Saving YouTube channel failed")
+        flash(request, "YouTube connected, but saving it to the database failed. "
+                       "Check DATABASE_URL on Render, then connect again.")
+        return redirect("/youtube")
     flash(request, "Connected YouTube: " + ", ".join(names) + ".")
     return redirect("/youtube")
 
@@ -819,8 +852,14 @@ async def yt_live(request):
         return JSONResponse({"ok": False, "msg": "Log in again."}, status_code=401)
     if _YT_LIVE["data"] and time.time() - _YT_LIVE["at"] < 15:
         return JSONResponse(_YT_LIVE["data"], headers={"Cache-Control": "no-store"})
+    try:
+        channels = await db_call(db.list_yt_channels)
+    except Exception:
+        log.exception("YouTube live database load failed")
+        return JSONResponse({"ok": False, "msg": "Database is not answering right now."},
+                            status_code=503, headers={"Cache-Control": "no-store"})
     out = []
-    for ch in await run(db.list_yt_channels):
+    for ch in channels:
         row = {"id": ch.id, "name": ch.name, "handle": ch.handle, "picture": ch.picture,
                "subs": None, "views": None, "videos_count": None, "videos": [],
                "analytics": {}, "error": ch.problem or ""}
@@ -939,6 +978,151 @@ async def _send_yt(path, size, ids, title, desc, tags, thumb_path=""):
                     os.remove(f)
                 except OSError:
                     pass
+
+
+
+# ---------- auto warm-up (legitimate only: research, analytics, planning) ----------
+WARMUP_TASKS = [
+    ("snapshot", "Check analytics snapshot", "Views, subs/followers, earnings and Page/channel health below. Note what moved."),
+    ("competitors", "Study 3 in-niche competitor videos", "Watch them yourself like a viewer. Note the hook, title cause and thumbnail text. No fake engagement."),
+    ("hook", "Write 1 hook / title idea", "Cause + transformation, e.g. 'Crying Because...'. Save it in the log below."),
+    ("comments", "Check real comments", "Reply genuinely to real viewers only. Never fake likes, subs, comments or follows."),
+    ("queue", "Check today's queue / Premiere", "Confirm today's upload is scheduled (not made for kids, collab on) before the cutoff."),
+    ("tomorrow", "Plan tomorrow's upload", "Video + thumbnail ready before 3:00 PM so the Premiere can be scheduled early."),
+]
+
+
+def _warmup_state() -> dict:
+    try:
+        st = json.loads(db.get_setting("warmup_state", "") or "{}")
+    except ValueError:
+        st = {}
+    today = dt.datetime.now(TZ).date().isoformat()
+    if st.get("date") != today:      # new day: fresh checklist, keep settings + log
+        st["date"], st["done"] = today, []
+    st.setdefault("niche", "Numberblocks Klasky Csupo effects")
+    st.setdefault("reminder", "10:00")
+    st.setdefault("enabled", True)
+    st.setdefault("log", [])
+    return st
+
+
+def _warmup_save(st: dict) -> None:
+    st["log"] = st.get("log", [])[-60:]
+    db.set_setting("warmup_state", json.dumps(st))
+
+
+async def warmup_page(request):
+    if not authed(request):
+        return redirect("/login")
+    from urllib.parse import quote_plus
+    try:
+        st = await db_call(_warmup_state)
+        pages = await db_call(db.list_pages)
+        accounts = await db_call(db.list_accounts)
+        channels = await db_call(db.list_yt_channels)
+        upcoming = await db_call(db.upcoming_posts)
+        recent = await db_call(db.recent_posts)
+        yt_posts = await db_call(db.recent_yt_posts)
+        health = await db_call(db.health_all)
+        analytics_at = await db_call(db.get_setting, "analytics_at", "")
+        # Auto snapshot: refresh FB analytics in the background when stale.
+        try:
+            await _refresh_if_old(_analytics_pages(pages))
+        except Exception:
+            log.exception("Warm-up analytics refresh failed")
+    except Exception:
+        log.exception("Warm-up page database load failed")
+        flash(request, "Database is not answering right now, so warm-up status could not load. "
+                       "Check DATABASE_URL on Render, then reload.")
+        st = {"date": dt.datetime.now(TZ).date().isoformat(), "done": [],
+              "niche": "Numberblocks Klasky Csupo effects", "reminder": "10:00",
+              "enabled": True, "log": []}
+        pages = accounts = channels = upcoming = recent = yt_posts = []
+        health, analytics_at = {}, ""
+    done = set(st.get("done", []))
+    tasks = [{"id": i, "title": t, "detail": d, "done": i in done} for i, t, d in WARMUP_TASKS]
+    now_local = dt.datetime.now(TZ)
+    reminder_due = bool(st.get("enabled")) and len(done) < len(tasks) and \
+        now_local.strftime("%H:%M") >= str(st.get("reminder", "10:00"))
+    q = quote_plus(str(st.get("niche", "")))
+    research = [
+        ("YouTube competitor search", f"https://www.youtube.com/results?search_query={q}"),
+        ("YouTube Shorts in niche", f"https://www.youtube.com/results?search_query={q}+shorts"),
+        ("Facebook in-niche search", f"https://www.facebook.com/search/videos?q={q}"),
+        ("Google Trends", f"https://trends.google.com/trends/explore?q={q}"),
+        ("YouTube Studio", "https://studio.youtube.com/"),
+        ("Meta Business Suite", "https://business.facebook.com/"),
+    ]
+    fb_rows = [{"name": p.name, "pic": p.picture,
+                "status": "Gone / reconnect" if (p.gone or not p.token_enc) else ("Active" if p.active else "Paused"),
+                "health": (health.get(p.id).status if health.get(p.id) else "") or "unknown"}
+               for p in pages]
+    yt_rows = [{"name": c.name, "handle": c.handle, "pic": c.picture,
+                "status": c.problem or "Connected"} for c in channels]
+    return page(request, "warmup.html", st=st, tasks=tasks, done_count=len(done),
+                reminder_due=reminder_due, research=research, fb_rows=fb_rows, yt_rows=yt_rows,
+                accounts=len(accounts), upcoming=len(upcoming), recent=len(recent),
+                yt_posts=len(yt_posts), analytics_at=analytics_at, tz=str(TZ.key),
+                today=st["date"])
+
+
+async def warmup_toggle(request):
+    form, resp = await guarded_post(request)
+    if resp:
+        return resp
+    task = str(form.get("task", ""))
+    if task in {t[0] for t in WARMUP_TASKS}:
+        def _toggle():
+            st = _warmup_state()
+            done = set(st.get("done", []))
+            done.symmetric_difference_update({task})
+            st["done"] = sorted(done)
+            title = next(t[1] for t in WARMUP_TASKS if t[0] == task)
+            st.setdefault("log", []).append(
+                {"at": dt.datetime.now(TZ).strftime("%Y-%m-%d %H:%M"),
+                 "text": ("Done: " if task in done else "Reopened: ") + title})
+            if len(done) == len(WARMUP_TASKS):
+                st["log"].append({"at": dt.datetime.now(TZ).strftime("%Y-%m-%d %H:%M"),
+                                  "text": "All warm-up tasks done today."})
+            _warmup_save(st)
+        await db_call(_toggle)
+    return redirect("/warmup")
+
+
+async def warmup_save_settings(request):
+    form, resp = await guarded_post(request)
+    if resp:
+        return resp
+    niche = str(form.get("niche", "")).strip()[:120]
+    reminder = str(form.get("reminder", "10:00")).strip()[:5]
+    if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", reminder):
+        reminder = "10:00"
+    enabled = bool(form.get("enabled"))
+    def _save():
+        st = _warmup_state()
+        if niche:
+            st["niche"] = niche
+        st["reminder"], st["enabled"] = reminder, enabled
+        _warmup_save(st)
+    await db_call(_save)
+    flash(request, "Warm-up settings saved.")
+    return redirect("/warmup")
+
+
+async def warmup_log_add(request):
+    form, resp = await guarded_post(request)
+    if resp:
+        return resp
+    text = str(form.get("text", "")).strip()[:300]
+    if text:
+        def _add():
+            st = _warmup_state()
+            st.setdefault("log", []).append(
+                {"at": dt.datetime.now(TZ).strftime("%Y-%m-%d %H:%M"), "text": text})
+            _warmup_save(st)
+        await db_call(_add)
+    return redirect("/warmup")
 
 
 # ---------- security headers ----------
@@ -1470,7 +1654,18 @@ async def lifespan(app):
 
 
 async def _startup():
-    await run(db.init)
+    for attempt in range(3):
+        try:
+            await run(db.init)
+            break
+        except Exception:
+            log.exception("Database init failed (attempt %s/3)", attempt + 1)
+            if attempt == 2:
+                # Keep serving login/health; pages retry migrations via db_call
+                # and show a warning instead of a bare Internal Server Error.
+                log.error("Starting without a working database; check DATABASE_URL on Render.")
+            else:
+                await asyncio.sleep(2)
     if not ADMIN_PASSWORD:
         log.warning("ADMIN_PASSWORD is not set: nobody can log in until you add it on Render.")
     if not os.getenv("SECRET_KEY"):
@@ -1500,6 +1695,10 @@ routes = [
     Route("/yt/remove", yt_remove, methods=["POST"]),
     Route("/api/youtube/live", yt_live),
     Route("/api/yt/upload/{uid}/done", yt_upload_done, methods=["POST"]),
+    Route("/warmup", warmup_page),
+    Route("/warmup/toggle", warmup_toggle, methods=["POST"]),
+    Route("/warmup/settings", warmup_save_settings, methods=["POST"]),
+    Route("/warmup/log", warmup_log_add, methods=["POST"]),
     Route("/analytics", analytics_page),
     Route("/analytics/page/{pid}", analytics_one),
     Route("/analytics/refresh", analytics_refresh, methods=["POST"]),
@@ -1509,9 +1708,18 @@ routes = [
     Route("/data-deletion", deletion_page),
 ]
 
+async def server_error(request, exc):
+    log.exception("Unhandled error on %s", request.url.path, exc_info=exc)
+    if request.url.path.startswith("/api/"):
+        return JSONResponse({"ok": False, "msg": "Server error. Try again in a moment."}, status_code=500)
+    return PlainTextResponse("Something went wrong on the server. Go back and reload; "
+                             "if it keeps happening, check the Render logs.", status_code=500)
+
+
 app = Starlette(
     routes=routes,
     lifespan=lifespan,
+    exception_handlers={500: server_error},
     middleware=[
         Middleware(SecurityHeaders),
         Middleware(SessionMiddleware, secret_key=SECRET_KEY, session_cookie="rs_session", max_age=30 * 24 * 3600,

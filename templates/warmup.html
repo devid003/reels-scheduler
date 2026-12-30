@@ -1,0 +1,76 @@
+{% extends "base.html" %}
+{% block title %}Auto Warm-Up | Reels Scheduler{% endblock %}
+{% block head %}<style>
+.grid{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,.8fr);gap:22px;align-items:start}
+@media(max-width:1060px){.grid{grid-template-columns:1fr}}
+.task{display:flex;gap:12px;align-items:flex-start;padding:13px 0;border-top:1px solid var(--line)}
+.task:first-child{border-top:0}.task b{display:block}.task p{margin:2px 0 0;color:var(--muted);font-size:13.5px}
+.task.done b{text-decoration:line-through;color:var(--muted)}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.acct{display:flex;gap:10px;align-items:center;padding:9px 0;border-top:1px solid var(--line)}
+.acct:first-child{border-top:0}.acct img{width:36px;height:36px;border-radius:50%}
+.log{font-size:13.5px}.log div{padding:7px 0;border-top:1px solid var(--line)}.log span{color:var(--muted)}
+input[type=time]{background:var(--bg);border:1px solid var(--line2);border-radius:10px;color:var(--ink);font:inherit;padding:9px 12px;color-scheme:dark}
+</style>{% endblock %}
+{% block body %}
+<main class="wrap">
+<h1>Auto Warm-Up</h1>
+<p class="lead">Daily legitimate warm-up for {{ today }} ({{ tz }}): analytics, competitor research and planning.
+<b>No fake views, likes, subscribers, comments or follows — ever.</b> {{ done_count }}/{{ tasks|length }} done.</p>
+{% if reminder_due %}<section class="panel"><div class="panel-b"><b>Reminder:</b> warm-up is not finished yet today. Do the checklist below, in-niche only.</div></section>{% endif %}
+
+<div class="tiles" style="margin:16px 0">
+  <div class="tile"><div class="k">FB Pages</div><div class="v">{{ fb_rows|length }}</div><div class="d">{{ accounts }} account(s) connected</div></div>
+  <div class="tile"><div class="k">YouTube channels</div><div class="v">{{ yt_rows|length }}</div><div class="d">{{ yt_posts }} upload(s) from here</div></div>
+  <div class="tile"><div class="k">Queue upcoming</div><div class="v">{{ upcoming }}</div><div class="d">{{ recent }} finished recently</div></div>
+  <div class="tile"><div class="k">FB analytics snapshot</div><div class="v" style="font-size:16px">{{ analytics_at or 'refreshing…' }}</div><div class="d">Auto-refreshes when stale</div></div>
+</div>
+
+<div class="grid">
+<section class="panel"><div class="panel-h"><div><h2>Today's checklist</h2><p>Resets every day. Tap Done as you finish each one.</p></div></div>
+<div class="panel-b">
+{% for t in tasks %}
+<div class="task{% if t.done %} done{% endif %}">
+  <form method="post" action="/warmup/toggle"><input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="hidden" name="task" value="{{ t.id }}">
+  <button class="btn sm{% if t.done %} primary{% endif %}">{{ '✓ Done' if t.done else 'Mark done' }}</button></form>
+  <div><b>{{ t.title }}</b><p>{{ t.detail }}</p></div>
+</div>
+{% endfor %}
+<h2 style="margin-top:22px">Competitor / niche research</h2>
+<p class="muted small">Niche: <b>{{ st.niche }}</b> — study hooks and titles, then make your own original version.</p>
+<div class="row">{% for name, url in research %}<a class="btn sm" href="{{ url }}" target="_blank" rel="noopener">{{ name }}</a>{% endfor %}</div>
+</div></section>
+
+<section>
+<div class="panel"><div class="panel-h"><div><h2>Connected accounts</h2><p>Facebook Pages + YouTube channels</p></div></div>
+<div class="panel-b">
+{% for r in fb_rows %}<div class="acct">{% if r.pic %}<img src="{{ r.pic }}" alt="">{% endif %}<div><b>{{ r.name }}</b><div class="muted small">Facebook · {{ r.status }} · health: {{ r.health }}</div></div></div>
+{% else %}<p class="muted">No Facebook Page connected yet. <a href="/pages">Connect on Pages</a>.</p>{% endfor %}
+{% for r in yt_rows %}<div class="acct">{% if r.pic %}<img src="{{ r.pic }}" alt="">{% endif %}<div><b>{{ r.name }}</b><div class="muted small">YouTube {{ r.handle }} · {{ r.status }}</div></div></div>
+{% else %}<p class="muted">No YouTube channel connected yet. <a href="/youtube">Connect on YouTube</a>.</p>{% endfor %}
+<div class="row" style="margin-top:12px"><a class="btn sm" href="/analytics">FB Analytics</a><a class="btn sm" href="/youtube">YouTube live numbers</a><a class="btn sm" href="/">Queue</a></div>
+</div></div>
+
+<div class="panel" style="margin-top:22px"><div class="panel-h"><div><h2>Reminder &amp; niche</h2><p>Reminder shows here after this time if tasks are unfinished.</p></div></div>
+<div class="panel-b">
+<form method="post" action="/warmup/settings"><input type="hidden" name="csrf" value="{{ csrf }}">
+<label>Niche<input type="text" name="niche" value="{{ st.niche }}" maxlength="120"></label>
+<div class="row" style="margin-top:12px"><label>Daily reminder <input type="time" name="reminder" value="{{ st.reminder }}"></label>
+<label class="row"><input type="checkbox" name="enabled"{% if st.enabled %} checked{% endif %}> Enabled</label>
+<button class="btn primary">Save</button></div></form>
+</div></div>
+
+<div class="panel" style="margin-top:22px"><div class="panel-h"><div><h2>Warm-up log</h2><p>Hook ideas, competitor notes, what moved today.</p></div></div>
+<div class="panel-b">
+<form method="post" action="/warmup/log" class="row"><input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="text" name="text" maxlength="300" placeholder="e.g. Hook: Crying Because Paint Spilled" style="flex:1;min-width:200px">
+<button class="btn">Add note</button></form>
+<div class="log" style="margin-top:10px">
+{% for e in st.log|reverse %}<div><span>{{ e.at }}</span> · {{ e.text }}</div>
+{% else %}<p class="muted">No log yet today.</p>{% endfor %}
+</div></div></div>
+</section>
+</div>
+</main>
+{% endblock %}

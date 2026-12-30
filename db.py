@@ -164,13 +164,47 @@ def _ensure_column(table: str, col: str, ddl: str) -> None:
     except Exception:
         return
     if col not in cols:
-        with engine.begin() as conn:
-            conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}"))
+        try:
+            with engine.begin() as conn:
+                conn.execute(text(f'ALTER TABLE "{table}" ADD COLUMN "{col}" {ddl}'))
+        except Exception:
+            # Another worker may have added it first; re-check before giving up.
+            cols = {c["name"] for c in inspect(engine).get_columns(table)}
+            if col not in cols:
+                raise
+
+
+def _ensure_all_columns() -> None:
+    """Upgrade pre-YouTube / partial databases in place.
+
+    create_all() creates missing tables (yt_channels/yt_posts on an old DB)
+    but never adds columns to a table that already exists, so a partial or
+    older table would make every query touching the new column 500.
+    Added columns are nullable with a simple default, so existing rows survive.
+    """
+    insp = inspect(engine)
+    existing = set(insp.get_table_names())
+    for table in Base.metadata.sorted_tables:
+        if table.name not in existing:
+            continue
+        have = {c["name"] for c in insp.get_columns(table.name)}
+        for col in table.columns:
+            if col.name in have or col.primary_key:
+                continue
+            ddl = col.type.compile(dialect=engine.dialect)
+            default = getattr(col.default, "arg", None) if col.default is not None else None
+            if isinstance(default, bool):
+                ddl += " DEFAULT " + ("TRUE" if default else "FALSE")
+            elif isinstance(default, (int, float)):
+                ddl += f" DEFAULT {default}"
+            elif isinstance(default, str):
+                ddl += " DEFAULT '" + default.replace("'", "''") + "'"
+            _ensure_column(table.name, col.name, ddl)
 
 
 def init() -> None:
     Base.metadata.create_all(engine)
-    _ensure_column("posts", "thumb_name", "VARCHAR(200) DEFAULT ''")
+    _ensure_all_columns()
 
 
 # ---------- settings ----------
