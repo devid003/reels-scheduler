@@ -53,6 +53,65 @@ DAILY_LIMIT = 30           # Facebook: 30 Reels per Page per 24 hours through ap
 LEAD_MIN = 20              # first free time must be at least this many minutes away
 MAX_DAYS = 28              # Facebook schedules Reels up to about a month ahead
 CAPTION_MAX = 2200
+DEFAULT_AFFILIATE_LINK = "https://collshp.com/dav33d?linkId=49219643&view=storefront"
+
+
+def clean_affiliate_link(value) -> str:
+    """Custom Shopee affiliate link: http(s) only, no spaces. Empty = off."""
+    link = str(value or "").strip()[:1000]
+    if not link:
+        return ""
+    if any(c.isspace() for c in link) or not re.match(r"^https?://[^/\s]+", link):
+        return None
+    return link
+
+
+def append_affiliate(text: str, link: str, limit: int) -> str:
+    """Append the affiliate link once, preserving it within the length limit."""
+    text = (text or "").strip()
+    if not link or link in text:
+        return text[:limit]
+    suffix = f"\n\n🛒 Shopee: {link}" if text else f"🛒 Shopee: {link}"
+    if len(suffix) >= limit:
+        return suffix[-limit:]
+    return (text[:limit - len(suffix)].rstrip() + suffix) if text else suffix
+
+
+async def affiliate_link_for(data: dict) -> str:
+    """Per-upload link wins; absent field = saved setting (Dave's shop by default).
+    An explicitly empty per-upload field means no link for that upload."""
+    if "affiliate_link" in data:
+        return clean_affiliate_link(data.get("affiliate_link")) or ""
+    try:
+        saved = await db_call(db.get_setting, "affiliate_link", DEFAULT_AFFILIATE_LINK)
+    except Exception:
+        saved = DEFAULT_AFFILIATE_LINK
+    return clean_affiliate_link(saved) or ""
+
+
+async def affiliate_setting() -> str:
+    try:
+        saved = await db_call(db.get_setting, "affiliate_link", DEFAULT_AFFILIATE_LINK)
+    except Exception:
+        saved = DEFAULT_AFFILIATE_LINK
+    return clean_affiliate_link(saved) or ""
+
+
+async def affiliate_save(request):
+    form, resp = await guarded_post(request)
+    if resp:
+        return resp
+    link = clean_affiliate_link(form.get("affiliate_link", ""))
+    back = str(form.get("back", "/"))
+    if back not in ("/", "/youtube"):
+        back = "/"
+    if link is None:
+        flash(request, "Affiliate link must start with http:// or https:// and have no spaces.")
+        return redirect(back)
+    await run(db.set_setting, "affiliate_link", link)
+    flash(request, "Shopee affiliate link saved. It auto-appends to FB captions and YT descriptions."
+          if link else "Shopee affiliate link cleared — nothing will auto-append.")
+    return redirect(back)
 MAX_THUMB = 8 * 1024 * 1024
 THUMB_EXT = {"image/jpeg": ".jpg", "image/png": ".png", "image/jpg": ".jpg", "image/webp": ".webp"}
 
@@ -614,6 +673,9 @@ async def upload_done(request):
         ai = bool(data.get("ai", True))
     except (ValueError, TypeError):
         return JSONResponse({"ok": False, "msg": "Bad request."}, status_code=400)
+    if "affiliate_link" in data and clean_affiliate_link(data.get("affiliate_link")) is None:
+        return JSONResponse({"ok": False, "msg": "Affiliate link must start with http:// or https://."}, status_code=400)
+    aff_link = await affiliate_link_for(data)
     at = None
     if mode == "at":                     # a date and time picked for this video
         at = parse_local(at_text)
@@ -644,7 +706,8 @@ async def upload_done(request):
                 continue
             when = free[0]
         text = caption + (("\n\n" + p.tags) if p.tags and p.tags not in caption else "")
-        rows.append({"page_id": p.id, "batch": uid, "file_name": u["name"], "caption": text[:CAPTION_MAX],
+        text = append_affiliate(text, aff_link, CAPTION_MAX)
+        rows.append({"page_id": p.id, "batch": uid, "file_name": u["name"], "caption": text,
                      "scheduled_at": when, "ai": ai, "status": "waiting",
                      "thumb_name": (u.get("thumb") or {}).get("name", "")})
         plan.append({"page": p.name, "when": when_text(when)})
@@ -813,6 +876,7 @@ async def queue_page(request):
         pending = {"fb": None, "yt": None, "total": None}
     return page(request, "queue.html", groups=groups, days=[(_day_title(k), v) for k, v in days.items()],
                 recent=recent, pending=pending, tz=str(TZ.key), has_pages=bool(usable), max_mb=MAX_VIDEO // 1024 // 1024,
+                affiliate_link=await affiliate_setting(),
                 max_days=MAX_DAYS)
 
 
@@ -903,7 +967,7 @@ async def youtube_page(request):
         flash(request, "Database is not answering right now, so YouTube channels could not load. "
                        "Check DATABASE_URL on Render, then reload.")
         channels, posts = [], []
-    return page(request, "youtube.html", channels=channels,
+    return page(request, "youtube.html", channels=channels, affiliate_link=await affiliate_setting(),
                 posts=posts, ready=yt.configured(),
                 redirect_uri=yt_redirect_uri(request), tz=str(TZ.key))
 
@@ -1062,6 +1126,9 @@ async def yt_upload_done(request):
         ai = bool(data.get("ai", True))
     except (ValueError, TypeError):
         return JSONResponse({"ok": False, "msg": "Bad request."}, status_code=400)
+    if "affiliate_link" in data and clean_affiliate_link(data.get("affiliate_link")) is None:
+        return JSONResponse({"ok": False, "msg": "Affiliate link must start with http:// or https://."}, status_code=400)
+    desc = append_affiliate(desc, await affiliate_link_for(data), 5000)
     if not title:
         return JSONResponse({"ok": False, "msg": "Add a title."}, status_code=400)
     if privacy not in ("public", "unlisted", "private"):
@@ -1988,6 +2055,7 @@ routes = [
     Route("/api/posts", posts_api),
     Route("/posts/cancel", post_cancel, methods=["POST"]),
     Route("/posts/clear", clear_history, methods=["POST"]),
+    Route("/affiliate/settings", affiliate_save, methods=["POST"]),
     Route("/youtube", youtube_page),
     Route("/yt/connect", yt_connect),
     Route("/yt/callback", yt_callback),

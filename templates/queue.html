@@ -103,6 +103,13 @@
     <section class="panel up" aria-labelledby="uh">
       <div class="panel-h"><div><h2 id="uh">Add Reels</h2><p>9:16 videos, 3 to 90 seconds. Chunked upload up to 10 GB if the server disk has room — but Facebook Reels are short/small, so Facebook may reject very large files (10 GB is mainly for YouTube). Big files take a long time on slow internet; keep this tab open.</p></div></div>
       <div class="panel-b">
+      <form method="post" action="/affiliate/settings" style="margin-bottom:16px">
+        <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="back" value="/">
+        <div class="lbl" style="margin-top:0"><span>🛒 Shopee affiliate link</span></div>
+        <div style="display:flex;gap:8px"><input type="url" name="affiliate_link" value="{{ affiliate_link }}" placeholder="https://s.shopee.ph/... (blank = off)" style="flex:1;min-width:0">
+        <button class="btn sm primary" type="submit">Save</button></div>
+        <small class="muted">Auto-appended to every FB caption + YT description if not already there. Override per video below; clear that field to skip one upload.</small>
+      </form>
       {% if not has_pages %}
         <div class="empty" style="padding:10px 0">No Pages to post to yet. <a href="/pages">Connect a Facebook account</a> first.</div>
       {% else %}
@@ -195,7 +202,7 @@
 {% if has_pages %}
 <script>
 (function(){
-  var CSRF={{ csrf|tojson }}, MAX={{ max_mb }}*1024*1024;
+  var CSRF={{ csrf|tojson }}, MAX={{ max_mb }}*1024*1024, AFF={{ affiliate_link|tojson }};
   var $=function(id){return document.getElementById(id);};
   var form=$('up'), pick=$('pick'), drop=$('drop'), list=$('files'), go=$('go'), msg=$('msg');
   var items=[], busy=false;
@@ -219,11 +226,12 @@
       el.innerHTML='<video muted playsinline preload="metadata"></video><div><div class="top"><span class="nm"></span><button type="button" class="x" aria-label="Remove">&times;</button></div>'+
         '<div class="meta"></div><div class="at" hidden><label>Date<input type="date" class="d"></label><label>Time<input type="time" class="tm"></label></div>'+
         '<div class="atv" hidden></div><textarea maxlength="2200" placeholder="Caption (optional)"></textarea>'+
+        '<input type="url" class="aff" placeholder="Shopee affiliate link (blank = none for this video)" style="margin-top:6px;font-size:12.5px">'+
         '<div class="thumbrow"><img class="thumbprev" hidden><button type="button" class="btn sm thumbbtn">Add thumbnail</button>'+
         '<input type="file" class="thumbinp" accept="image/jpeg,image/png,image/webp" hidden><span class="thumbname"></span>'+
         '<button type="button" class="x thumbx" hidden aria-label="Remove thumbnail">&times;</button></div>'+
         '<div class="prog" hidden><i></i></div><div class="res" role="status"></div></div>';
-      el.querySelector('.nm').textContent=f.name;
+      el.querySelector('.nm').textContent=f.name; el.querySelector('.aff').value=AFF;
       var v=el.querySelector('video'), meta=el.querySelector('.meta');
       meta.textContent=mb(f.size);
       v.addEventListener('loadedmetadata',function(){
@@ -368,7 +376,7 @@
     }
     say('Sending to Facebook...');
     var done=await apiRetry('POST','/api/upload/'+init.id+'/done',
-      {caption:el.querySelector('textarea').value,pages:pages,when:when,at:at||'',ai:ai},true,say);
+      {caption:el.querySelector('textarea').value,affiliate_link:el.querySelector('.aff').value,pages:pages,when:when,at:at||'',ai:ai},true,say);
     if(!done.ok)throw new Error(done.msg||'Video is uploaded but scheduling did not confirm. Press Upload again — '+
       'it will not re-upload or double-post.');
     try{localStorage.removeItem('rsUp:'+key);}catch(e){}
