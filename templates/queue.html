@@ -19,6 +19,11 @@
 .file .meta{font-size:12px;color:var(--faint);margin:2px 0 6px}
 .file .meta .warnt{color:var(--warn)}
 .file textarea{min-height:58px;font-size:13.5px;padding:7px 9px}
+.editbox{margin:8px 16px 12px;border:1px solid var(--line);border-radius:12px;padding:12px;display:grid;gap:8px;background:var(--bg)}
+.editbox label{font-size:12px;font-weight:600;color:var(--soft);display:grid;gap:4px}
+.editbox textarea{min-height:64px}
+.editbox .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.editbox small{color:var(--faint);font-size:12px}
 .thumbrow{display:flex;align-items:center;gap:8px;margin-top:6px;flex-wrap:wrap}
 .thumbrow [hidden]{display:none!important}
 .thumbprev{width:34px;height:60px;object-fit:cover;border-radius:6px;background:#000}
@@ -106,8 +111,17 @@
       <form method="post" action="/affiliate/settings" style="margin-bottom:16px">
         <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="back" value="/">
         <div class="lbl" style="margin-top:0"><span>🛒 Shopee affiliate link</span></div>
+{% if affiliate_link %}
+        <div class="afflinked" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <span class="badge ok">🛒 Linked</span>
+          <button class="btn sm" type="button" onclick="this.closest('form').querySelector('.afffield').hidden=false;this.parentNode.hidden=true">Change</button>
+          <button class="btn sm bad" type="submit" name="affiliate_link" value="" formnovalidate
+                  onclick="return confirm('Unlink Shopee affiliate? Nothing will auto-append.')">Unlink</button>
+        </div>
+        <div class="afffield" hidden>
+        {% else %}<div class="afffield">{% endif %}
         <div style="display:flex;gap:8px"><input type="url" name="affiliate_link" value="{{ affiliate_link }}" placeholder="https://s.shopee.ph/... (blank = off)" style="flex:1;min-width:0">
-        <button class="btn sm primary" type="submit">Save</button></div>
+        <button class="btn sm primary" type="submit">Save</button></div></div>
         <small class="muted">Auto-appended to every FB caption + YT description if not already there. Override per video below; clear that field to skip one upload.</small>
       </form>
       {% if not has_pages %}
@@ -147,7 +161,7 @@
 
     <div>
       <section class="panel" aria-labelledby="qh">
-        <div class="panel-h"><div><h2 id="qh">Coming up</h2><p>Cancel any of these before its time.</p></div>
+        <div class="panel-h"><div><h2 id="qh">Coming up</h2><p>Edit or cancel any of these before its time.</p></div>
           <span class="pend-badge">{{ pending.total if pending.total is not none else '—' }} pending</span></div>
         <div class="pend" aria-label="Pending uploads">
           <div class="pc fb"><small>Facebook</small><b>{{ pending.fb if pending.fb is not none else '—' }}</b><span>pending upload{{ '' if pending.fb == 1 else 's' }}</span></div>
@@ -167,11 +181,27 @@
                 {% elif r.status == 'sending' %}<span class="badge go">Sending</span>
                 {% else %}<span class="badge">Waiting</span>{% endif %}
                 {% if r.status in ('scheduled', 'waiting') %}
+                <button type="button" class="btn sm" onclick="var e=document.getElementById('edit-{{ r.id }}');e.hidden=!e.hidden">Edit</button>
                 <form method="post" action="/posts/cancel" class="inline" onsubmit="return confirm('Cancel this Reel? It will be removed from Facebook.')">
                   <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="id" value="{{ r.id }}"><button class="btn sm bad">Cancel</button></form>
                 {% endif %}
               </div>
             </div>
+            {% if r.status in ('scheduled', 'waiting') %}
+            <form id="edit-{{ r.id }}" class="editbox editform" method="post" action="/posts/edit" enctype="multipart/form-data" hidden
+                  data-id="{{ r.id }}" data-page="{{ r.page_id }}">
+              <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="id" value="{{ r.id }}">
+              <label>Caption / description<textarea name="caption">{{ r.caption_full }}</textarea></label>
+              <label>Hashtags<input name="hashtags" value="{{ r.hashtags }}" placeholder="#kwento #storytime"></label>
+              <label>Date &amp; time (Asia/Manila)<input type="datetime-local" name="at" value="{{ r.at_local }}" required></label>
+              <label>New thumbnail (JPG/PNG/WEBP, auto-converted to JPEG)<input type="file" name="thumb" accept="image/jpeg,image/png,image/webp,image/gif,image/bmp,image/avif"></label>
+              <label>Replace video (optional — re-uploads new video; old one auto-cancels only after new is safely scheduled)
+                <input type="file" class="replacevid" accept="video/*"></label>
+              <small>Limits: Facebook may refuse editing some scheduled Reel fields — then nothing changes and Replace video is the way.
+              Thumbnail edit needs status “On Facebook”. Replace keeps caption/hashtags/time above; keep this tab open while it uploads.</small>
+              <div class="row"><button class="btn sm primary" type="submit">Save edit</button><span class="res editres"></span></div>
+            </form>
+            {% endif %}
           {% endfor %}
           </div>
         {% else %}
@@ -226,12 +256,14 @@
       el.innerHTML='<video muted playsinline preload="metadata"></video><div><div class="top"><span class="nm"></span><button type="button" class="x" aria-label="Remove">&times;</button></div>'+
         '<div class="meta"></div><div class="at" hidden><label>Date<input type="date" class="d"></label><label>Time<input type="time" class="tm"></label></div>'+
         '<div class="atv" hidden></div><textarea maxlength="2200" placeholder="Caption (optional)"></textarea>'+
-        '<input type="url" class="aff" placeholder="Shopee affiliate link (blank = none for this video)" style="margin-top:6px;font-size:12.5px">'+
+        (AFF?'<div class="affrow" style="margin-top:6px"><span class="badge ok">🛒 Linked</span> <button type="button" class="btn sm affchg">Change</button></div>':'')+
+        '<input type="url" class="aff" '+(AFF?'hidden ':'')+'placeholder="Shopee affiliate link (blank = none for this video)" style="margin-top:6px;font-size:12.5px">'+
         '<div class="thumbrow"><img class="thumbprev" hidden><button type="button" class="btn sm thumbbtn">Add thumbnail</button>'+
-        '<input type="file" class="thumbinp" accept="image/jpeg,image/png,image/webp" hidden><span class="thumbname"></span>'+
+        '<input type="file" class="thumbinp" accept="image/jpeg,image/png,image/webp,image/gif,image/bmp,image/avif" hidden><span class="thumbname"></span>'+
         '<button type="button" class="x thumbx" hidden aria-label="Remove thumbnail">&times;</button></div>'+
         '<div class="prog" hidden><i></i></div><div class="res" role="status"></div></div>';
       el.querySelector('.nm').textContent=f.name; el.querySelector('.aff').value=AFF;
+      var ac=el.querySelector('.affchg'); if(ac)ac.addEventListener('click',function(){el.querySelector('.aff').hidden=false;ac.parentNode.hidden=true;});
       var v=el.querySelector('video'), meta=el.querySelector('.meta');
       meta.textContent=mb(f.size);
       v.addEventListener('loadedmetadata',function(){
@@ -417,6 +449,47 @@
     }
     busy=false; label();
     if(allOk){msg.style.color='var(--ok)';msg.textContent='All done. Updating the queue...';setTimeout(function(){location.reload();},1800);}
+  });
+
+  document.querySelectorAll('.editform').forEach(function(form2){
+    form2.addEventListener('submit',async function(e){
+      var vf=form2.querySelector('.replacevid');
+      if(!vf||!vf.files||!vf.files[0])return;      // normal edit submit
+      e.preventDefault();
+      var res=form2.querySelector('.editres'), f=vf.files[0];
+      function say2(t){res.textContent=t;}
+      try{
+        say2('Uploading replacement 0%...');
+        var init=await apiRetry('POST','/api/upload',{name:f.name,size:f.size,key:f.name+'|'+f.size+'|'+(f.lastModified||0)},true,say2);
+        if(!init.ok)throw new Error(init.msg||'Could not start replacement upload.');
+        var off=init.have||0, step=init.chunk||4194304;
+        while(off<f.size){
+          var r; try{r=await api('PUT','/api/upload/'+init.id+'?offset='+off,f.slice(off,Math.min(off+step,f.size)),false);}
+          catch(err){r={ok:false,_status:0};}
+          if(r.ok&&r.have>off){off=r.have;say2('Uploading replacement '+Math.round(off/f.size*100)+'%...');continue;}
+          if(r._status===409&&typeof r.have==='number'){off=r.have;continue;}
+          await sleep(3000);
+          var st=await apiRetry('GET','/api/upload/'+init.id+'/status',null,false,null,3);
+          if(st.ok)off=st.have;
+        }
+        var tf=form2.querySelector('input[name=thumb]');
+        if(tf&&tf.files&&tf.files[0]){
+          var tfd=new FormData(); tfd.append('thumb',tf.files[0]);
+          await fetch('/api/upload/'+init.id+'/thumb',{method:'POST',credentials:'same-origin',headers:{'X-CSRF':CSRF},body:tfd});
+        }
+        var cap=form2.querySelector('textarea[name=caption]').value.trim();
+        var tags=form2.querySelector('input[name=hashtags]').value.trim();
+        if(tags)cap=(cap?cap+'\n\n':'')+tags;
+        say2('Scheduling replacement... old video cancels only after this succeeds.');
+        var done=await apiRetry('POST','/api/upload/'+init.id+'/done',
+          {caption:cap,affiliate_link:'',pages:[parseInt(form2.getAttribute('data-page'),10)],
+           when:'at',at:form2.querySelector('input[name=at]').value,ai:true,
+           replace_post_id:parseInt(form2.getAttribute('data-id'),10)},true,say2);
+        if(!done.ok)throw new Error(done.msg||'Replacement did not schedule. Old video untouched.');
+        say2('Replacement sending. Old video will auto-cancel once new is on Facebook. Reloading...');
+        setTimeout(function(){location.reload();},2500);
+      }catch(err){res.textContent=err.message+' Old video untouched.';res.className='res editres bad';}
+    });
   });
   window.addEventListener('beforeunload',function(e){if(busy){e.preventDefault();e.returnValue='';}});
 })();

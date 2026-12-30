@@ -76,6 +76,7 @@ class Post(Base):
     # waiting -> sending -> scheduled -> posted   (or failed / canceled)
     video_id: Mapped[str] = mapped_column(String(40), default="")
     thumb_name: Mapped[str] = mapped_column(String(200), default="")   # custom cover photo file, if any
+    replace_of: Mapped[int] = mapped_column(Integer, default=0)         # old post id to cancel after this sends OK
     error: Mapped[str] = mapped_column(String(500), default="")
     created_at: Mapped[dt.datetime] = mapped_column(DateTime, default=utcnow, index=True)
     sent_at: Mapped[dt.datetime | None] = mapped_column(DateTime, nullable=True, index=True)

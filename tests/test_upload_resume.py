@@ -55,10 +55,15 @@ SCRIPT = textwrap.dedent("""
             assert r.status_code == 200, r.text
             off = r.json()['have']
         assert os.path.getsize(os.path.join(os.environ['UPD'], uid + '.mp4')) == SIZE
-        # thumbnail (preview.webp) still attaches
+        # thumbnail preview.webp auto-converts to JPEG (Facebook rejects WEBP)
+        import io as _io
+        from PIL import Image as _Image
+        _buf = _io.BytesIO(); _Image.new('RGB', (1080, 1920), (200, 30, 90)).save(_buf, 'WEBP')
         r = c.post(f'/api/upload/{uid}/thumb', headers=H,
-                   files={'thumb': ('preview.webp', b'RIFFxxxxWEBP', 'image/webp')})
-        assert r.status_code == 200, r.text
+                   files={'thumb': ('preview.webp', _buf.getvalue(), 'image/webp')})
+        assert r.status_code == 200 and r.json()['name'].endswith('.jpg'), r.text
+        _stored = open(os.path.join(os.environ['UPD'], uid + '.thumb.jpg'), 'rb').read()
+        assert _stored[:2] == bytes([255,216]) and len(_stored) <= 2 * 1024 * 1024
         # seed Mang David page, schedule Dec 31 7:00 PM, done twice -> one post only
         con = sqlite3.connect(os.environ['DBP'])
         con.execute("INSERT INTO accounts (id, fb_user_id, name, token_enc, connected_at, problem) VALUES (1,'1','Dave','x',CURRENT_TIMESTAMP,'')")
@@ -75,7 +80,7 @@ SCRIPT = textwrap.dedent("""
         con = sqlite3.connect(os.environ['DBP'])
         rows = con.execute("SELECT caption, thumb_name, scheduled_at FROM posts").fetchall()
         con.close()
-        assert len(rows) == 1 and 'collshp.com/dav33d' in rows[0][0] and rows[0][1].endswith('.webp'), rows
+        assert len(rows) == 1 and 'collshp.com/dav33d' in rows[0][0] and rows[0][1].endswith('.jpg'), rows
         assert '2026-12-31' in str(rows[0][2]), rows
     print('ok')
 """).replace("ROOT", repr(ROOT))

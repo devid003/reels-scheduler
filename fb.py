@@ -143,6 +143,16 @@ async def video_status(video_id: str, token: str) -> dict:
     return r
 
 
+async def update_video(video_id: str, token: str, description: str, when_ts: int | None = None) -> dict:
+    """Edit a scheduled video on Facebook. Graph may refuse some fields on
+    Reels (caller surfaces that and keeps the old values)."""
+    data = {"description": description, "access_token": token}
+    if when_ts:
+        data["scheduled_publish_time"] = str(when_ts)
+        data["published"] = "false"
+    return await _call("POST", video_id, data=data)
+
+
 async def delete_video(video_id: str, token: str) -> None:
     await _call("DELETE", video_id, {"access_token": token})
 

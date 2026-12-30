@@ -10,6 +10,7 @@ Environment:
   TIMEZONE         default Asia/Manila
 """
 import asyncio
+import io
 import base64
 import datetime as dt
 import hashlib
@@ -113,7 +114,44 @@ async def affiliate_save(request):
           if link else "Shopee affiliate link cleared — nothing will auto-append.")
     return redirect(back)
 MAX_THUMB = 8 * 1024 * 1024
-THUMB_EXT = {"image/jpeg": ".jpg", "image/png": ".png", "image/jpg": ".jpg", "image/webp": ".webp"}
+THUMB_OUT_MAX = 2 * 1024 * 1024   # YouTube thumbnail limit; Facebook accepts JPEG/PNG only
+
+
+def normalize_thumbnail(body: bytes) -> bytes:
+    """Decode any common image (WEBP/PNG/GIF/BMP/AVIF/JPEG...) and re-encode as JPEG.
+
+    Facebook rejects WEBP covers (#100 Invalid image file), so never pass the
+    original through: always store/send a validated JPEG <= 2 MB."""
+    from PIL import Image, ImageOps
+    try:
+        with Image.open(io.BytesIO(body)) as im:
+            im.seek(0)                       # first frame for GIF/animated WEBP
+            im = ImageOps.exif_transpose(im)
+            im.load()
+            if im.mode in ("RGBA", "LA", "PA") or (im.mode == "P" and "transparency" in im.info):
+                rgba = im.convert("RGBA")
+                bg = Image.new("RGB", rgba.size, (255, 255, 255))
+                bg.paste(rgba, mask=rgba.split()[-1])
+                im = bg
+            else:
+                im = im.convert("RGB")
+            im.thumbnail((1920, 1920), Image.LANCZOS)
+            for quality in (92, 85, 78, 70, 60, 50):
+                out = io.BytesIO()
+                im.save(out, "JPEG", quality=quality, optimize=True)
+                if out.tell() <= THUMB_OUT_MAX:
+                    return out.getvalue()
+            while max(im.size) > 320:        # last resort: shrink until it fits
+                im = im.resize((max(1, im.width * 3 // 4), max(1, im.height * 3 // 4)), Image.LANCZOS)
+                out = io.BytesIO()
+                im.save(out, "JPEG", quality=70, optimize=True)
+                if out.tell() <= THUMB_OUT_MAX:
+                    return out.getvalue()
+            raise ValueError("thumbnail too large")
+    except ValueError:
+        raise
+    except Exception as e:
+        raise ValueError("not a readable image") from e
 
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 templates = Jinja2Templates(directory=os.path.join(os.path.dirname(__file__), "templates"))
@@ -624,14 +662,17 @@ async def upload_thumb(request):
     file = form.get("thumb")
     if file is None or not getattr(file, "filename", ""):
         return JSONResponse({"ok": False, "msg": "No image received."}, status_code=400)
-    ext = THUMB_EXT.get((file.content_type or "").lower())
-    if not ext:
-        return JSONResponse({"ok": False, "msg": "Use a JPG, PNG, or WEBP image for the thumbnail."}, status_code=400)
     body = await file.read()
     if not body:
         return JSONResponse({"ok": False, "msg": "That image is empty."}, status_code=400)
     if len(body) > MAX_THUMB:
         return JSONResponse({"ok": False, "msg": f"That image is over {MAX_THUMB // 1024 // 1024} MB."}, status_code=413)
+    try:
+        body = await run(normalize_thumbnail, body)   # WEBP/other -> validated JPEG for FB + YT
+    except ValueError:
+        return JSONResponse({"ok": False, "msg": "That thumbnail image could not be read. Use JPG, PNG, or WEBP."},
+                            status_code=400)
+    ext = ".jpg"
     old = u.get("thumb")
     name = u["name"].rsplit(".", 1)[0] + "-thumb" + ext if "." in u["name"] else u["name"] + "-thumb" + ext
     name = re.sub(r"[^\w .()\-]+", "", name)[:140] or ("thumb" + ext)
@@ -671,6 +712,7 @@ async def upload_done(request):
         now_mode = mode == "now"
         at_text = str(data.get("at", ""))
         ai = bool(data.get("ai", True))
+        replace_of = int(data.get("replace_post_id") or 0)
     except (ValueError, TypeError):
         return JSONResponse({"ok": False, "msg": "Bad request."}, status_code=400)
     if "affiliate_link" in data and clean_affiliate_link(data.get("affiliate_link")) is None:
@@ -686,6 +728,10 @@ async def upload_done(request):
         if at > db.utcnow() + dt.timedelta(days=MAX_DAYS):
             return JSONResponse({"ok": False, "msg": f"Facebook schedules up to {MAX_DAYS} days ahead. "
                                                      "Pick an earlier date."}, status_code=400)
+    if replace_of:
+        old = (await run(db.get_posts, [replace_of]) or [None])[0]
+        if old is None or old.status not in ("waiting", "scheduled") or old.page_id not in page_ids:
+            return JSONResponse({"ok": False, "msg": "That scheduled post can no longer be replaced."}, status_code=400)
     pages = {p.id: p for p in await run(db.list_pages, True)}
     chosen = [pages[i] for i in dict.fromkeys(page_ids) if i in pages]
     if not chosen:
@@ -709,7 +755,8 @@ async def upload_done(request):
         text = append_affiliate(text, aff_link, CAPTION_MAX)
         rows.append({"page_id": p.id, "batch": uid, "file_name": u["name"], "caption": text,
                      "scheduled_at": when, "ai": ai, "status": "waiting",
-                     "thumb_name": (u.get("thumb") or {}).get("name", "")})
+                     "thumb_name": (u.get("thumb") or {}).get("name", ""),
+                     "replace_of": replace_of if p.id == (old.page_id if replace_of else 0) else 0})
         plan.append({"page": p.name, "when": when_text(when)})
     if not rows:
         return JSONResponse({"ok": False, "msg": "Couldn't schedule it: " + "; ".join(skipped)}, status_code=400)
@@ -771,6 +818,18 @@ async def _send(path: str, size: int, ids: list, thumb_path: str = "") -> None:
                             note = ("Thumbnail wasn't accepted, so Facebook will pick the cover. "
                                     f"Facebook said: {te.message}")[:500]
                     await run(db.update_post, post.id, status="scheduled", sent_at=db.utcnow(), error=note)
+                    if getattr(post, "replace_of", 0):
+                        # Replacement is safely on Facebook: only now cancel the old one.
+                        old = (await run(db.get_posts, [post.replace_of]) or [None])[0]
+                        if old and old.status in ("waiting", "scheduled"):
+                            try:
+                                if old.video_id:
+                                    await fb.delete_video(old.video_id, token)
+                                await run(db.update_post, old.id, status="canceled",
+                                          error="Replaced by a newer upload.")
+                            except fb.FBError as ce:
+                                await run(db.update_post, post.id,
+                                          error=(note + f" New video scheduled, but old one could not be removed from Facebook: {ce.message} Cancel it manually.")[:500])
                 except fb.FBError as e:
                     log.warning("Reel for page %s failed: %s (code %s)", p.fb_page_id, e.message, e.code)
                     await run(db.update_post, post.id, status="failed", error=_fb_problem(e)[:500])
@@ -826,13 +885,32 @@ async def _mark_stale() -> None:
 
 
 # ---------- queue ----------
+def split_hashtags(caption: str):
+    tags = re.findall(r"#\w+", caption or "")
+    text = re.sub(r"[ \t]*#\w+", "", caption or "")
+    text = re.sub(r"\n{3,}", "\n\n", text).strip()
+    return text, " ".join(dict.fromkeys(tags))
+
+
+def join_caption(text: str, hashtags: str) -> str:
+    tags = " ".join("#" + t.lstrip("#") for t in re.findall(r"#?\w+", hashtags or "") if t.strip("#"))
+    out = (text or "").strip()
+    if tags and tags not in out:
+        out = (out + "\n\n" + tags) if out else tags
+    return out[:CAPTION_MAX]
+
+
 def _post_row(post, pages: dict) -> dict:
     p = pages.get(post.page_id)
     first = (post.caption or "").strip().split("\n")[0]
+    text, tags = split_hashtags(post.caption or "")
     return {"id": post.id, "page": p.name if p else "(removed Page)", "pic": p.picture if p else "",
+            "page_id": post.page_id,
             "when": when_text(post.scheduled_at), "day": local(post.scheduled_at).date().isoformat() if post.scheduled_at else "",
-            "caption": first[:140], "file": post.file_name, "status": post.status, "error": post.error,
-            "ai": post.ai}
+            "at_local": local(post.scheduled_at).strftime("%Y-%m-%dT%H:%M") if post.scheduled_at else "",
+            "caption": first[:140], "caption_full": text, "hashtags": tags,
+            "file": post.file_name, "status": post.status, "error": post.error,
+            "thumb_name": post.thumb_name, "ai": post.ai}
 
 
 def _day_title(iso: str) -> str:
@@ -887,6 +965,82 @@ async def posts_api(request):
     by_id = {p.id: p for p in await run(db.list_pages)}
     return JSONResponse({"ok": True, "posts": [_post_row(p, by_id) for p in await run(db.get_posts, ids)]},
                         headers={"Cache-Control": "no-store"})
+
+
+async def post_edit(request):
+    """Edit a Coming up item: caption/hashtags/date-time/thumbnail.
+    Scheduled (already on Facebook): push to Graph first, save locally only if
+    Facebook accepts. Waiting: local only (it reads these when sending).
+    Replace-video is separate: re-upload via chunked upload with
+    replace_post_id; old cancels only after the new one sends OK."""
+    form, resp = await guarded_post(request)
+    if resp:
+        return resp
+    pid = parse_int(form.get("id"))
+    post = (await run(db.get_posts, [pid]) or [None])[0] if pid else None
+    if post is None or post.status not in ("waiting", "scheduled"):
+        flash(request, "That post can't be edited now (sending, posted, or done).")
+        return redirect("/")
+    caption = join_caption(str(form.get("caption", "")), str(form.get("hashtags", "")))
+    at = parse_local(str(form.get("at", "")))
+    if at is None:
+        flash(request, "Pick a date and time.")
+        return redirect("/")
+    if at < db.utcnow() + dt.timedelta(minutes=15):
+        flash(request, "Pick a time at least 15 minutes from now.")
+        return redirect("/")
+    if at > db.utcnow() + dt.timedelta(days=MAX_DAYS):
+        flash(request, f"Facebook schedules up to {MAX_DAYS} days ahead.")
+        return redirect("/")
+    thumb = form.get("thumb")
+    thumb_bytes = None
+    if thumb is not None and getattr(thumb, "filename", ""):
+        raw = await thumb.read()
+        if len(raw) > MAX_THUMB:
+            flash(request, f"Thumbnail is over {MAX_THUMB // 1024 // 1024} MB.")
+            return redirect("/")
+        try:
+            thumb_bytes = await run(normalize_thumbnail, raw)
+        except ValueError:
+            flash(request, "That thumbnail image could not be read. Use JPG, PNG, or WEBP.")
+            return redirect("/")
+        if not post.video_id:
+            flash(request, "Thumbnail can only be changed once it's on Facebook (Scheduled). "
+                           "Caption/time were not saved either — edit again without thumbnail, or replace the video.")
+            return redirect("/")
+    if post.status == "scheduled" and post.video_id:
+        p = await run(db.get_page, post.page_id)
+        token = dec(p.token_enc) if p else ""
+        if not token:
+            flash(request, "Page isn't connected anymore. Reconnect it first.")
+            return redirect("/")
+        try:
+            await fb.update_video(post.video_id, token, caption,
+                                  int(at.replace(tzinfo=dt.timezone.utc).timestamp()))
+        except fb.FBError as e:
+            flash(request, f"Facebook refused the edit, nothing changed: {e.message}. "
+                           "Limit: some Reel fields can't be edited after scheduling — "
+                           "use Replace video (re-upload + auto-cancel old) instead.")
+            return redirect("/")
+        if thumb_bytes:
+            tmp = os.path.join(UPLOAD_DIR, f"edit-{pid}.thumb.jpg")
+            with open(tmp, "wb") as f:
+                f.write(thumb_bytes)
+            try:
+                await fb.set_thumbnail(post.video_id, token, tmp)
+            except fb.FBError as e:
+                await run(db.update_post, pid, caption=caption, scheduled_at=at)
+                flash(request, f"Caption/time updated on Facebook, but thumbnail refused: {e.message}")
+                return redirect("/")
+            finally:
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+    await run(db.update_post, pid, caption=caption, scheduled_at=at,
+              thumb_name=(post.file_name.rsplit(".", 1)[0] + "-thumb.jpg") if thumb_bytes else post.thumb_name)
+    flash(request, "Updated" + (" on Facebook." if post.status == "scheduled" else "."))
+    return redirect("/")
 
 
 async def post_cancel(request):
@@ -1124,6 +1278,7 @@ async def yt_upload_done(request):
         at_text = str(data.get("at", ""))
         privacy = str(data.get("privacy", "public"))
         ai = bool(data.get("ai", True))
+        replace_of = int(data.get("replace_post_id") or 0)
     except (ValueError, TypeError):
         return JSONResponse({"ok": False, "msg": "Bad request."}, status_code=400)
     if "affiliate_link" in data and clean_affiliate_link(data.get("affiliate_link")) is None:
@@ -2054,6 +2209,7 @@ routes = [
     Route("/api/upload/{uid}/done", upload_done, methods=["POST"]),
     Route("/api/posts", posts_api),
     Route("/posts/cancel", post_cancel, methods=["POST"]),
+    Route("/posts/edit", post_edit, methods=["POST"]),
     Route("/posts/clear", clear_history, methods=["POST"]),
     Route("/affiliate/settings", affiliate_save, methods=["POST"]),
     Route("/youtube", youtube_page),

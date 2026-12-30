@@ -8,3 +8,4 @@ psycopg2-binary>=2.9
 aiohttp>=3.9
 cryptography>=42
 tzdata
+Pillow>=10

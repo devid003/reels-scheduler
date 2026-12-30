@@ -38,18 +38,27 @@ input[type=datetime-local],input[type=file]{width:100%;background:var(--bg);bord
 <div class="panel-b">
 <form method="post" action="/affiliate/settings" style="margin-bottom:16px">
   <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="back" value="/youtube">
-  <label class="f">🛒 Shopee affiliate link (saved default)
-  <span class="row" style="flex-wrap:nowrap"><input type="url" name="affiliate_link" value="{{ affiliate_link }}" placeholder="https://s.shopee.ph/... (blank = off)" style="flex:1;min-width:0">
-  <button class="btn sm primary" type="submit">Save</button></span></label>
+  <div class="f"><b class="small">🛒 Shopee affiliate link (saved default)</b>
+  {% if affiliate_link %}<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:6px">
+    <span class="badge ok">🛒 Linked</span>
+    <button class="btn sm" type="button" onclick="this.closest('form').querySelector('.afffield').hidden=false;this.parentNode.hidden=true">Change</button>
+    <button class="btn sm bad" type="submit" name="affiliate_link" value="" formnovalidate
+            onclick="return confirm('Unlink Shopee affiliate? Nothing will auto-append.')">Unlink</button></div>
+  <div class="afffield" hidden>{% else %}<div class="afffield">{% endif %}
+  <span class="row" style="flex-wrap:nowrap;margin-top:6px"><input type="url" name="affiliate_link" value="{{ affiliate_link }}" placeholder="https://s.shopee.ph/... (blank = off)" style="flex:1;min-width:0">
+  <button class="btn sm primary" type="submit">Save</button></span></div></div>
   <small class="muted">Auto-appended to FB captions + YT descriptions if not already there.</small>
 </form>
 {% if not channels %}<div class="empty">No channel connected yet.</div>{% else %}
 <form id="ytform" autocomplete="off">
   <label class="f">Video file<input type="file" id="video" accept="video/*" required></label>
-  <label class="f">Thumbnail (optional, JPG/PNG max 2 MB for YouTube)<input type="file" id="thumb" accept="image/jpeg,image/png"></label>
+  <label class="f">Thumbnail (optional, JPG/PNG/WEBP — auto-converted to JPEG)<input type="file" id="thumb" accept="image/jpeg,image/png,image/webp,image/gif,image/bmp,image/avif"></label>
   <label class="f">Title<input type="text" id="title" maxlength="100" required placeholder="Numberblocks 1 to 5 Crying | Klasky Csupo Effects"></label>
   <label class="f">Description<textarea id="desc" maxlength="5000"></textarea></label>
-  <label class="f">Shopee affiliate link for this upload (clear = none)<input type="url" id="aff" value="{{ affiliate_link }}"></label>
+  {% if affiliate_link %}<div class="f"><span class="badge ok">🛒 Linked for this upload</span>
+    <button class="btn sm" type="button" onclick="document.getElementById('affwrap').hidden=false;this.parentNode.hidden=true">Change</button></div>
+  <label class="f" id="affwrap" hidden>Shopee affiliate link for this upload (clear = none)<input type="url" id="aff" value="{{ affiliate_link }}"></label>
+  {% else %}<label class="f">Shopee affiliate link for this upload (clear = none)<input type="url" id="aff" value=""></label>{% endif %}
   <label class="f">Tags (comma or space separated)<input type="text" id="tags" placeholder="numberblocks, klasky csupo, effects"></label>
   <div class="f"><b class="small">Channels</b><div id="chans">
   {% for c in channels %}<label class="row" style="margin:6px 0"><input type="checkbox" name="chan" value="{{ c.id }}"> {% if c.picture %}<img class="av" src="{{ c.picture }}" alt="">{% endif %} {{ c.name }} <span class="muted">{{ c.handle }}</span></label>{% endfor %}
