@@ -30,7 +30,7 @@ SCRIPT = textwrap.dedent("""
     with TestClient(app.app, raise_server_exceptions=False) as c:
         r = c.get('/login'); csrf = re.search(r'name="csrf" value="([^"]+)"', r.text).group(1)
         assert c.post('/login', data={'password':'pw','csrf':csrf}, follow_redirects=False).status_code == 303
-        r = c.get('/'); assert 'Edit' in r.text and 'Replace video' in r.text, r.text[:500]
+        r = c.get('/'); assert 'Change thumbnail' in r.text and 'class="thumbfield" hidden' in r.text and 'class="replacefield" hidden' in r.text, r.text[:500]
         csrf = re.search(r'name="csrf" value="([^"]+)"', r.text).group(1)
         buf = io.BytesIO(); Image.new('RGB',(600,900),(9,9,9)).save(buf,'WEBP')
         r = c.post('/posts/edit', data={'csrf':csrf,'id':'1','caption':'new kwento https://collshp.com/dav33d',

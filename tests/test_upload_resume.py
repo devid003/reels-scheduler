@@ -21,7 +21,7 @@ SCRIPT = textwrap.dedent("""
         r = c.get('/')
         csrf = re.search(r'name="csrf" value="([^"]+)"', r.text).group(1)
         H = {'X-CSRF': csrf}
-        assert '10 GB' in r.text and 'Facebook may reject' in r.text
+        assert '10 GB' not in r.text and 'Auto-appended' not in r.text
         # over the 10 GB ceiling -> clear 413; exactly 10 GB -> accepted or honest disk refusal
         r = c.post('/api/upload', json={'name': 'big.mp4', 'size': 11 * 1024**3}, headers=H)
         assert r.status_code == 413 and '10 GB' in r.json()['msg'], r.text

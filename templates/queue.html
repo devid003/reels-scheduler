@@ -106,7 +106,7 @@
   <h1>Queue</h1>
   <div class="cols">
     <section class="panel up" aria-labelledby="uh">
-      <div class="panel-h"><div><h2 id="uh">Add Reels</h2><p>9:16 videos, 3 to 90 seconds. Chunked upload up to 10 GB if the server disk has room — but Facebook Reels are short/small, so Facebook may reject very large files (10 GB is mainly for YouTube). Big files take a long time on slow internet; keep this tab open.</p></div></div>
+      <div class="panel-h"><div><h2 id="uh">Add Reels</h2></div></div>
       <div class="panel-b">
       <form method="post" action="/affiliate/settings" style="margin-bottom:16px">
         <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="back" value="/">
@@ -122,7 +122,6 @@
         {% else %}<div class="afffield">{% endif %}
         <div style="display:flex;gap:8px"><input type="url" name="affiliate_link" value="{{ affiliate_link }}" placeholder="https://s.shopee.ph/... (blank = off)" style="flex:1;min-width:0">
         <button class="btn sm primary" type="submit">Save</button></div></div>
-        <small class="muted">Auto-appended to every FB caption + YT description if not already there. Override per video below; clear that field to skip one upload.</small>
       </form>
       {% if not has_pages %}
         <div class="empty" style="padding:10px 0">No Pages to post to yet. <a href="/pages">Connect a Facebook account</a> first.</div>
@@ -194,11 +193,12 @@
               <label>Caption / description<textarea name="caption">{{ r.caption_full }}</textarea></label>
               <label>Hashtags<input name="hashtags" value="{{ r.hashtags }}" placeholder="#kwento #storytime"></label>
               <label>Date &amp; time (Asia/Manila)<input type="datetime-local" name="at" value="{{ r.at_local }}" required></label>
-              <label>New thumbnail (JPG/PNG/WEBP, auto-converted to JPEG)<input type="file" name="thumb" accept="image/jpeg,image/png,image/webp,image/gif,image/bmp,image/avif"></label>
-              <label>Replace video (optional — re-uploads new video; old one auto-cancels only after new is safely scheduled)
-                <input type="file" class="replacevid" accept="video/*"></label>
-              <small>Limits: Facebook may refuse editing some scheduled Reel fields — then nothing changes and Replace video is the way.
-              Thumbnail edit needs status “On Facebook”. Replace keeps caption/hashtags/time above; keep this tab open while it uploads.</small>
+              <div class="row" style="gap:8px">
+                <button type="button" class="btn sm" onclick="var e=this.closest('form').querySelector('.thumbfield');e.hidden=!e.hidden">Change thumbnail</button>
+                <button type="button" class="btn sm" onclick="var e=this.closest('form').querySelector('.replacefield');e.hidden=!e.hidden">Replace video</button>
+              </div>
+              <label class="thumbfield" hidden>New thumbnail<input type="file" name="thumb" accept="image/jpeg,image/png,image/webp,image/gif,image/bmp,image/avif"></label>
+              <label class="replacefield" hidden>Replace video<input type="file" class="replacevid" accept="video/*"></label>
               <div class="row"><button class="btn sm primary" type="submit">Save edit</button><span class="res editres"></span></div>
             </form>
             {% endif %}
