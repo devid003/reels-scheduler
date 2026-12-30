@@ -28,12 +28,13 @@ from cryptography.fernet import Fernet, InvalidToken
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.middleware.sessions import SessionMiddleware
-from starlette.responses import JSONResponse, PlainTextResponse, RedirectResponse
+from starlette.responses import JSONResponse, PlainTextResponse, RedirectResponse, Response
 from starlette.routing import Route
 from starlette.templating import Jinja2Templates
 
 import db
 import fb
+import profile_img
 import yt
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -740,6 +741,12 @@ async def clear_history(request):
 
 async def health(request):
     return PlainTextResponse("ok")
+
+
+async def profile_photo(request):
+    # Public on purpose: the login page and favicon use it before sign-in.
+    return Response(profile_img.PROFILE_JPEG, media_type="image/jpeg",
+                    headers={"Cache-Control": "public, max-age=604800"})
 
 
 async def privacy_page(request):
@@ -1706,6 +1713,7 @@ routes = [
     Route("/analytics/refresh", analytics_refresh, methods=["POST"]),
     Route("/api/analytics/state", analytics_state),
     Route("/health", health),
+    Route("/profile.jpg", profile_photo),
     Route("/privacy", privacy_page),
     Route("/data-deletion", deletion_page),
 ]

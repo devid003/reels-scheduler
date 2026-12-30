@@ -9,12 +9,18 @@ SCRIPT = textwrap.dedent("""
     from starlette.testclient import TestClient
     import app
     with TestClient(app.app, raise_server_exceptions=False) as c:
+        r = c.get('/profile.jpg')  # public: login + favicon use it pre sign-in
+        assert r.status_code == 200 and r.headers['content-type'].startswith('image/jpeg')
+        assert r.content[0] == 0xFF and r.content[1] == 0xD8 and len(r.content) > 5000
         r = c.get('/login')
+        assert '/profile.jpg' in r.text and 'rel="icon"' in r.text
         csrf = re.search(r'name="csrf" value="([^"]+)"', r.text).group(1)
         assert c.post('/login', data={'password':'pw','csrf':csrf},
                       follow_redirects=False).status_code == 303
         for p in ['/', '/youtube', '/warmup', '/pages', '/analytics', '/health']:
             r = c.get(p); assert r.status_code == 200, (p, r.status_code)
+        r = c.get('/')
+        assert 'class="profile" src="/profile.jpg"' in r.text  # sidebar logo
         r = c.get('/warmup')
         assert 'Auto Warm-Up' in r.text and 'No fake views' in r.text
         csrf = re.search(r'name="csrf" value="([^"]+)"', r.text).group(1)
