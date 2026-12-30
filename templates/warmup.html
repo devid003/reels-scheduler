@@ -1,9 +1,9 @@
 {% extends "base.html" %}
 {% block title %}Auto Warm-Up | Reels Scheduler{% endblock %}
 {% block head %}<style>
-.grid{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,.8fr);gap:22px;align-items:start}
+.grid{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,.8fr);gap:20px;align-items:start}
 @media(max-width:1060px){.grid{grid-template-columns:1fr}}
-.task{display:flex;gap:12px;align-items:flex-start;padding:13px 0;border-top:1px solid var(--line)}
+.task{display:flex;gap:12px;align-items:flex-start;padding:15px 0;border-top:1px solid var(--line)}
 .task:first-child{border-top:0}.task b{display:block}.task p{margin:2px 0 0;color:var(--muted);font-size:13.5px}
 .task.done b{text-decoration:line-through;color:var(--muted)}
 .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
@@ -37,7 +37,7 @@ input[type=time]{background:var(--bg);border:1px solid var(--line2);border-radiu
   <div><b>{{ t.title }}</b><p>{{ t.detail }}</p></div>
 </div>
 {% endfor %}
-<h2 style="margin-top:22px">Competitor / niche research</h2>
+<h2 style="margin-top:20px">Competitor / niche research</h2>
 <p class="muted small">Niche: <b>{{ st.niche }}</b> — study hooks and titles, then make your own original version.</p>
 <div class="row">{% for name, url in research %}<a class="btn sm" href="{{ url }}" target="_blank" rel="noopener">{{ name }}</a>{% endfor %}</div>
 </div></section>
@@ -52,7 +52,7 @@ input[type=time]{background:var(--bg);border:1px solid var(--line2);border-radiu
 <div class="row" style="margin-top:12px"><a class="btn sm" href="/analytics">FB Analytics</a><a class="btn sm" href="/youtube">YouTube live numbers</a><a class="btn sm" href="/">Queue</a></div>
 </div></div>
 
-<div class="panel" style="margin-top:22px"><div class="panel-h"><div><h2>Reminder &amp; niche</h2><p>Reminder shows here after this time if tasks are unfinished.</p></div></div>
+<div class="panel" style="margin-top:20px"><div class="panel-h"><div><h2>Reminder &amp; niche</h2><p>Reminder shows here after this time if tasks are unfinished.</p></div></div>
 <div class="panel-b">
 <form method="post" action="/warmup/settings"><input type="hidden" name="csrf" value="{{ csrf }}">
 <label>Niche<input type="text" name="niche" value="{{ st.niche }}" maxlength="120"></label>
@@ -61,7 +61,7 @@ input[type=time]{background:var(--bg);border:1px solid var(--line2);border-radiu
 <button class="btn primary">Save</button></div></form>
 </div></div>
 
-<div class="panel" style="margin-top:22px"><div class="panel-h"><div><h2>Warm-up log</h2><p>Hook ideas, competitor notes, what moved today.</p></div></div>
+<div class="panel" style="margin-top:20px"><div class="panel-h"><div><h2>Warm-up log</h2><p>Hook ideas, competitor notes, what moved today.</p></div></div>
 <div class="panel-b">
 <form method="post" action="/warmup/log" class="row"><input type="hidden" name="csrf" value="{{ csrf }}">
 <input type="text" name="text" maxlength="300" placeholder="e.g. Hook: Crying Because Paint Spilled" style="flex:1;min-width:200px">
