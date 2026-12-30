@@ -1,9 +1,11 @@
 """Database for the Reels Scheduler: connected Facebook accounts, their Pages, and scheduled posts."""
 import datetime as dt
+import logging
 import os
+import re
 
-from sqlalchemy import (BigInteger, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, create_engine, func,
-                        inspect, select, text)
+from sqlalchemy import (BigInteger, Boolean, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint,
+                        create_engine, func, inspect, select, text)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
 
@@ -20,6 +22,7 @@ def _url() -> str:
     return url
 
 
+log = logging.getLogger("db")
 engine = create_engine(_url(), pool_pre_ping=True, pool_recycle=280, future=True)
 Session = sessionmaker(engine, expire_on_commit=False)
 
@@ -200,6 +203,71 @@ def _ensure_all_columns() -> None:
             elif isinstance(default, str):
                 ddl += " DEFAULT '" + default.replace("'", "''") + "'"
             _ensure_column(table.name, col.name, ddl)
+    _harden_legacy_columns()
+
+
+def _harden_legacy_columns() -> None:
+    """Fix legacy/partial prod tables that break inserts (Postgres):
+    NOT NULL columns the model treats as optional/defaulted, varchar columns
+    shorter than the model (token/name truncation errors), and integer PKs
+    with no sequence/default (id NOT NULL violation on insert)."""
+    if engine.dialect.name != "postgresql":
+        return
+    insp = inspect(engine)
+    existing = set(insp.get_table_names())
+    for table in Base.metadata.sorted_tables:
+        if table.name not in existing:
+            continue
+        cols = {c["name"]: c for c in insp.get_columns(table.name)}
+        stmts = []
+        for col in table.columns:
+            have = cols.get(col.name)
+            if have is None:
+                continue
+            if not have["nullable"] and (col.nullable or col.default is not None) and not col.primary_key:
+                stmts.append(f'ALTER TABLE "{table.name}" ALTER COLUMN "{col.name}" DROP NOT NULL')
+            want_len = getattr(col.type, "length", None)
+            have_len = getattr(have["type"], "length", None)
+            if isinstance(col.type, Text) and have_len:
+                stmts.append(f'ALTER TABLE "{table.name}" ALTER COLUMN "{col.name}" TYPE TEXT')
+            elif want_len and have_len and have_len < want_len:
+                stmts.append(f'ALTER TABLE "{table.name}" ALTER COLUMN "{col.name}" TYPE VARCHAR({want_len})')
+            if col.primary_key and isinstance(col.type, Integer) and not have.get("default") \
+                    and not have.get("autoincrement"):
+                seq = f"{table.name}_{col.name}_seq"
+                stmts.append(f'CREATE SEQUENCE IF NOT EXISTS "{seq}" OWNED BY "{table.name}"."{col.name}"')
+                stmts.append("SELECT setval(\'\"" + seq + "\"\', COALESCE((SELECT MAX(\"" + col.name + "\") FROM \"" + table.name + "\"), 0) + 1, false)")
+                stmts.append(f'ALTER TABLE "{table.name}" ALTER COLUMN "{col.name}" SET DEFAULT nextval(\'"{seq}"\')')
+        for stmt in stmts:
+            try:
+                with engine.begin() as conn:
+                    conn.execute(text(stmt))
+            except Exception as e:  # best effort; save fallback still covers inserts
+                log.warning("legacy migration skipped (%s): %s", db_error_code(e), stmt.split(" ALTER ")[0])
+
+
+def db_error_code(e: BaseException) -> str:
+    """Safe short code for flash/logs: SQLSTATE when present, else class name.
+    Never includes message text, params, tokens or connection strings."""
+    orig = getattr(e, "orig", None)
+    state = getattr(orig, "pgcode", None) or getattr(orig, "sqlstate", None)
+    if state and re.fullmatch(r"[0-9A-Z]{5}", str(state)):
+        return f"DB-{state}"
+    name = type(orig or e).__name__
+    return "DB-" + re.sub(r"[^A-Za-z0-9]", "", name)[:24]
+
+
+def _log_db_error(where: str, e: BaseException) -> str:
+    code = db_error_code(e)
+    orig = getattr(e, "orig", None)
+    detail = ""
+    diag = getattr(orig, "diag", None)
+    for attr in ("constraint_name", "column_name", "table_name"):
+        val = getattr(diag, attr, None)
+        if val and re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", str(val)):
+            detail += f" {attr}={val}"
+    log.error("%s failed code=%s type=%s%s", where, code, type(orig or e).__name__, detail)
+    return code
 
 
 def init() -> None:
@@ -496,7 +564,7 @@ def reels_for(page_id: int, limit: int = 25) -> list:
 
 
 # ---------- YouTube ----------
-def save_yt_channel(row: dict, access_enc: str, refresh_enc: str, expires_at) -> tuple:
+def _save_yt_channel_orm(row: dict, access_enc: str, refresh_enc: str, expires_at) -> tuple:
     """Insert/update one channel by yt_channel_id (reconnect updates, never duplicates).
 
     Keeps the old refresh token if Google didn't send a new one; if neither old
@@ -529,6 +597,97 @@ def save_yt_channel(row: dict, access_enc: str, refresh_enc: str, expires_at) ->
             "channel's Google account, and approve again.")
         s.flush()
         return ch, new, bool(ch.refresh_enc)
+
+
+def _legacy_default(col: dict):
+    """Value for an unknown/extra NOT NULL column with no DB default."""
+    t = col["type"]
+    if isinstance(t, Boolean):
+        return False
+    if isinstance(t, (Integer, BigInteger)):
+        return 0
+    if isinstance(t, Float):
+        return 0.0
+    if isinstance(t, DateTime):
+        return utcnow()
+    return ""
+
+
+def _save_yt_channel_raw(row: dict, access_enc: str, refresh_enc: str, expires_at) -> tuple:
+    """Fallback insert/update using only columns that actually exist, filling
+    extra legacy NOT NULL columns and generating id when the table has no
+    autoincrement/sequence. Truncates strings to the real column length."""
+    cols = {c["name"]: c for c in inspect(engine).get_columns("yt_channels")}
+    values = {
+        "yt_channel_id": row["channel_id"], "name": row.get("name", ""),
+        "handle": row.get("handle", ""), "picture": row.get("picture", ""),
+        "uploads_playlist": row.get("uploads_playlist", ""),
+        "access_enc": access_enc, "expires_at": expires_at, "connected_at": utcnow(),
+    }
+    with engine.begin() as conn:
+        existing = []
+        if "yt_channel_id" in cols:
+            cid_len = getattr(cols["yt_channel_id"]["type"], "length", None)
+            existing = conn.execute(text(
+                'SELECT * FROM "yt_channels" WHERE "yt_channel_id" IN (:cid, :cid_short)'),
+                {"cid": row["channel_id"],
+                 "cid_short": row["channel_id"][:cid_len] if cid_len else row["channel_id"]}).mappings().all()
+        old_refresh = next((r.get("refresh_enc") for r in existing if r.get("refresh_enc")), "")
+        values["refresh_enc"] = refresh_enc or old_refresh or ""
+        values["problem"] = "" if values["refresh_enc"] else (
+            "No refresh token saved. Tap Connect YouTube channel, pick this "
+            "channel's Google account, and approve again.")
+        values = {k: v for k, v in values.items() if k in cols}
+        for k, v in list(values.items()):
+            length = getattr(cols[k]["type"], "length", None)
+            if isinstance(v, str) and length:
+                values[k] = v[:length]
+        if existing:
+            keep = max(existing, key=lambda r: (bool(r.get("refresh_enc")), r.get("id") or 0))
+            sets = ", ".join(f'"{k}" = :{k}' for k in values)
+            conn.execute(text(f'UPDATE "yt_channels" SET {sets} WHERE "id" = :_id'),
+                         {**values, "_id": keep["id"]})
+            for dup in existing:
+                if dup["id"] != keep["id"]:
+                    conn.execute(text('DELETE FROM "yt_channels" WHERE "id" = :_id'), {"_id": dup["id"]})
+            ch_id, new = keep["id"], False
+        else:
+            for name, col in cols.items():
+                if name not in values and not col["nullable"] and not col.get("default"):
+                    values[name] = _legacy_default(col)
+            if "id" in cols and not cols["id"].get("default") and not cols["id"].get("autoincrement"):
+                values["id"] = (conn.execute(text(
+                    'SELECT COALESCE(MAX("id"), 0) + 1 FROM "yt_channels"')).scalar() or 1)
+            names = ", ".join(f'"{k}"' for k in values)
+            binds = ", ".join(f":{k}" for k in values)
+            conn.execute(text(f'INSERT INTO "yt_channels" ({names}) VALUES ({binds})'), values)
+            ch_id = values.get("id")
+            if ch_id is None:
+                ch_id = conn.execute(text(
+                    'SELECT "id" FROM "yt_channels" WHERE "yt_channel_id" = :cid'),
+                    {"cid": row["channel_id"]}).scalar()
+            new = True
+    with Session() as s:
+        ch = s.get(YTChannel, ch_id)
+    return ch, new, bool(values.get("refresh_enc"))
+
+
+def save_yt_channel(row: dict, access_enc: str, refresh_enc: str, expires_at) -> tuple:
+    """Save with self-healing: migrate legacy schema, ORM save, and on failure
+    a raw minimal insert. Raises only if both fail (sanitized log + code)."""
+    try:
+        init()
+    except Exception as e:
+        _log_db_error("yt schema migration", e)
+    try:
+        return _save_yt_channel_orm(row, access_enc, refresh_enc, expires_at)
+    except Exception as e:
+        _log_db_error("yt channel ORM save (trying raw fallback)", e)
+        try:
+            return _save_yt_channel_raw(row, access_enc, refresh_enc, expires_at)
+        except Exception as e2:
+            _log_db_error("yt channel raw save", e2)
+            raise
 
 
 def list_yt_channels() -> list:

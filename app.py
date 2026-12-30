@@ -834,10 +834,12 @@ async def yt_callback(request):
             names.append(ch.name)
             if not has_refresh:
                 no_refresh.append(ch.name or ch.handle)
-    except Exception:
-        log.exception("Saving YouTube channel failed")
-        flash(request, "YouTube connected, but saving it to the database failed. "
-                       "Check DATABASE_URL on Render, then connect again.")
+    except Exception as e:
+        code = db.db_error_code(e)
+        log.error("Saving YouTube channel failed code=%s", code)
+        flash(request, "YouTube connected, but saving it to the database failed "
+                       f"(error {code}). Redeploy on Render, then connect again; "
+                       "if it repeats, send this error code.")
         return redirect("/youtube")
     msg = "Connected YouTube: " + ", ".join(names) + "."
     if no_refresh:
