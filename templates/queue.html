@@ -98,6 +98,22 @@
 .item .note{color:var(--warn);font-size:12.5px;white-space:normal}
 .item .r{display:flex;gap:8px;align-items:center;justify-content:flex-end}
 .hist .t{color:var(--faint)}
+.upgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:14px;padding:4px 16px 16px}
+.upcard{border:1px solid rgba(168,85,247,.35);border-radius:16px;overflow:hidden;background:linear-gradient(180deg,#1b1030,#120a22);display:flex;flex-direction:column}
+.upthumb{position:relative;aspect-ratio:16/9;display:flex;align-items:center;justify-content:center;background:radial-gradient(120% 140% at 50% 0%,rgba(236,72,153,.35),rgba(20,8,38,.95) 70%);color:#f9a8d4;font-weight:800;font-size:15px;text-align:center;padding:12px}
+.upthumb .play{position:absolute;width:46px;height:46px;border-radius:50%;display:flex;align-items:center;justify-content:center;background:linear-gradient(135deg,#ec4899,#a855f7);color:#fff;font-size:17px;box-shadow:0 8px 22px rgba(236,72,153,.45)}
+.upbody{padding:12px 14px 14px;display:flex;flex-direction:column;gap:7px;flex:1}
+.upplat{font-size:12px;font-weight:800;color:#f472b6;letter-spacing:.04em;text-transform:uppercase}
+.uptitle{font-weight:800;font-size:15px;line-height:1.3;overflow-wrap:anywhere}
+.upcap{color:var(--muted);font-size:13px;overflow-wrap:anywhere}
+.upwhen{color:var(--time);font-size:13px;font-weight:700}
+.stbadge{align-self:flex-start;padding:4px 11px;border-radius:999px;font-size:11.5px;font-weight:850;letter-spacing:.07em;color:#fff}
+.stbadge.pend{background:linear-gradient(90deg,#ec4899,#a855f7)}
+.stbadge.post{background:linear-gradient(90deg,#059669,#34d399)}
+.upactions{display:flex;gap:8px;flex-wrap:wrap;margin-top:auto;padding-top:6px}
+.upactions .btn{flex:1}
+.upcard .editbox{margin:0 12px 12px}
+
 @media (max-width:1060px){.cols{grid-template-columns:1fr}.up{position:static}}
 @media (max-width:560px){.item{grid-template-columns:1fr auto}.item .t{grid-column:1/-1;font-size:14px}}
 </style>
@@ -161,33 +177,34 @@
 
     <div>
       <section class="panel" aria-labelledby="qh">
-        <div class="panel-h"><div><h2 id="qh">Coming up</h2><p>Edit or cancel any of these before its time.</p></div>
+        <div class="panel-h"><div><h2 id="qh">Pending uploads</h2></div>
           <span class="pend-badge">{{ pending.total if pending.total is not none else '—' }} pending</span></div>
         <div class="pend" aria-label="Pending uploads">
           <div class="pc fb"><small>Facebook</small><b>{{ pending.fb if pending.fb is not none else '—' }}</b><span>pending upload{{ '' if pending.fb == 1 else 's' }}</span></div>
           <div class="pc yt"><small>YouTube</small><b>{{ pending.yt if pending.yt is not none else '—' }}</b><span>pending upload{{ '' if pending.yt == 1 else 's' }}</span></div>
           <div class="pc all"><small>Total</small><b>{{ pending.total if pending.total is not none else '—' }}</b><span>FB + YT pending</span></div>
         </div>
-        <div class="panel-b" style="padding:12px 0 6px">
-        {% for title, items in days %}
-          <div class="day"><h3 style="padding:0 16px">{{ title }}</h3>
-          {% for r in items %}
-            <div class="item">
-              <div class="t">{{ r.when.split(', ')[-1] if r.day else 'Now' }}</div>
-              <div class="who">{% if r.pic %}<img class="av" src="{{ r.pic }}" alt="" data-l="{{ r.page[:1] }}">{% else %}<i class="av ph">{{ r.page[:1] }}</i>{% endif %}
-                <div><b>{{ r.page }}</b><span>{{ r.caption or r.file }}</span>{% if r.error %}<div class="note">{{ r.error }}</div>{% endif %}</div></div>
-              <div class="r">
-                {% if r.status == 'scheduled' %}<span class="badge time">On Facebook</span>
-                {% elif r.status == 'sending' %}<span class="badge go">Sending</span>
-                {% else %}<span class="badge">Waiting</span>{% endif %}
-                {% if r.status in ('scheduled', 'waiting') %}
+        {% if pend_cards %}
+        <div class="upgrid" aria-label="Pending uploads">
+        {% for r in pend_cards %}
+          <article class="upcard">
+            <div class="upthumb"><span>{{ r.owner }}</span><span class="play">▶</span></div>
+            <div class="upbody">
+              <div class="upplat">{{ '📘 Facebook' if r.platform == 'fb' else '▶ YouTube' }} · {{ r.owner }}</div>
+              <span class="stbadge pend">PENDING</span>
+              <div class="uptitle">{{ r.title }}</div>
+              {% if r.caption and r.caption != r.title %}<div class="upcap">{{ r.caption }}</div>{% endif %}
+              <div class="upwhen">{{ r.when }}</div>
+              {% if r.error %}<div class="note" style="color:var(--warn);font-size:12.5px">{{ r.error }}</div>{% endif %}
+              <div class="upactions">
+              {% if r.platform == 'fb' and r.status in ('scheduled', 'waiting') %}
                 <button type="button" class="btn sm" onclick="var e=document.getElementById('edit-{{ r.id }}');e.hidden=!e.hidden">Edit</button>
                 <form method="post" action="/posts/cancel" class="inline" onsubmit="return confirm('Cancel this Reel? It will be removed from Facebook.')">
                   <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="id" value="{{ r.id }}"><button class="btn sm bad">Cancel</button></form>
-                {% endif %}
+              {% elif r.link %}<a class="btn sm" href="{{ r.link }}" target="_blank" rel="noopener">View</a>{% endif %}
               </div>
             </div>
-            {% if r.status in ('scheduled', 'waiting') %}
+            {% if r.platform == 'fb' and r.status in ('scheduled', 'waiting') %}
             <form id="edit-{{ r.id }}" class="editbox editform" method="post" action="/posts/edit" enctype="multipart/form-data" hidden
                   data-id="{{ r.id }}" data-page="{{ r.page_id }}">
               <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="id" value="{{ r.id }}">
@@ -203,17 +220,41 @@
               <div class="row"><button class="btn sm primary" type="submit">Save edit</button><span class="res editres"></span></div>
             </form>
             {% endif %}
-          {% endfor %}
-          </div>
-        {% else %}
-          <div class="empty">Nothing scheduled yet. Add Reels on the left.</div>
+          </article>
         {% endfor %}
         </div>
+        {% else %}
+          <div class="empty">Nothing pending. Add Reels on the left.</div>
+        {% endif %}
+      </section>
+
+      <section class="panel" aria-labelledby="ph" style="margin-top:20px">
+        <div class="panel-h"><div><h2 id="ph">Posted</h2></div>
+          <span class="pend-badge">{{ posted_cards|length }} posted</span></div>
+        {% if posted_cards %}
+        <div class="upgrid" aria-label="Posted uploads">
+        {% for r in posted_cards %}
+          <article class="upcard">
+            <div class="upthumb"><span>{{ r.owner }}</span><span class="play">▶</span></div>
+            <div class="upbody">
+              <div class="upplat">{{ '📘 Facebook' if r.platform == 'fb' else '▶ YouTube' }} · {{ r.owner }}</div>
+              <span class="stbadge post">POSTED</span>
+              <div class="uptitle">{{ r.title }}</div>
+              {% if r.caption and r.caption != r.title %}<div class="upcap">{{ r.caption }}</div>{% endif %}
+              <div class="upwhen">{{ r.when }}</div>
+              {% if r.link %}<div class="upactions"><a class="btn sm primary" href="{{ r.link }}" target="_blank" rel="noopener">View post</a></div>{% endif %}
+            </div>
+          </article>
+        {% endfor %}
+        </div>
+        {% else %}
+          <div class="empty">Nothing posted yet. Posted uploads will show here.</div>
+        {% endif %}
       </section>
 
       {% if recent %}
       <section class="panel hist" aria-labelledby="hh" style="margin-top:20px">
-        <div class="panel-h"><div><h2 id="hh">Recent</h2><p>Posted, failed, and cancelled in the last 7 days.</p></div>
+        <div class="panel-h"><div><h2 id="hh">Failed / cancelled</h2></div>
           <form method="post" action="/posts/clear" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn sm">Clear list</button></form></div>
         <div class="panel-b" style="padding:8px 0 6px">
         {% for r in recent %}

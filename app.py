@@ -942,8 +942,18 @@ async def queue_page(request):
         for post in await db_call(db.upcoming_posts):
             r = _post_row(post, by_id)
             days.setdefault(r["day"], []).append(r)
-        recent = [_post_row(x, by_id) for x in await db_call(db.recent_posts)]
+        recent = [_post_row(x, by_id) for x in await db_call(db.recent_posts)
+                  if x.status in ("failed", "canceled")]
         pending = await db_call(db.pending_counts)
+        fb_rows = {r["id"]: r for day in days.values() for r in day}
+        pend_cards = []
+        for r in await db_call(db.pending_uploads):
+            r = dict(r, when=when_text(r["scheduled_at"]) if r["scheduled_at"] else "Posting right away")
+            if r["platform"] == "fb" and r["id"] in fb_rows:
+                r.update({k: fb_rows[r["id"]][k] for k in
+                          ("caption_full", "hashtags", "at_local", "page_id")})
+            pend_cards.append(r)
+        posted_cards = [dict(r, when=when_text(r["when_at"])) for r in await db_call(db.posted_uploads)]
     except Exception:
         # Never 500 the home page on a database hiccup: show it empty with a
         # clear warning (full traceback is in the Render logs).
@@ -951,9 +961,10 @@ async def queue_page(request):
         flash(request, "Database is not answering right now, so your Pages/queue could not load. "
                        "Check DATABASE_URL on Render, then reload.")
         groups, days, recent, usable = {}, {}, [], []
+        pend_cards, posted_cards = [], []
         pending = {"fb": None, "yt": None, "total": None}
     return page(request, "queue.html", groups=groups, days=[(_day_title(k), v) for k, v in days.items()],
-                recent=recent, pending=pending, tz=str(TZ.key), has_pages=bool(usable), max_mb=MAX_VIDEO // 1024 // 1024,
+                recent=recent, pending=pending, pend_cards=pend_cards, posted_cards=posted_cards, tz=str(TZ.key), has_pages=bool(usable), max_mb=MAX_VIDEO // 1024 // 1024,
                 affiliate_link=await affiliate_setting(),
                 max_days=MAX_DAYS)
 

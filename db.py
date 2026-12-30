@@ -462,6 +462,59 @@ def pending_counts() -> dict:
         return {"fb": fb, "yt": yt, "total": fb + yt}
 
 
+def _upload_row(platform, post, owner_name, owner_pic):
+    title = (getattr(post, "title", "") or "").strip()
+    caption = (getattr(post, "caption", "") or "").strip()
+    when = post.scheduled_at or post.sent_at or post.created_at
+    link = ""
+    if post.video_id:
+        link = (f"https://www.facebook.com/reel/{post.video_id}" if platform == "fb"
+                else f"https://youtu.be/{post.video_id}")
+    return {"platform": platform, "id": post.id, "owner": owner_name, "pic": owner_pic,
+            "title": title or (re.sub(r"\s*#\w+", "", caption.split("\n")[0]).strip()[:120] if caption else post.file_name),
+            "caption": caption[:220], "file": post.file_name, "status": post.status,
+            "scheduled_at": post.scheduled_at, "when_at": when, "link": link,
+            "error": post.error or ""}
+
+
+def pending_uploads(limit: int = 60) -> list:
+    """Pending FB+YT uploads (waiting/sending/scheduled future), soonest first."""
+    now = utcnow()
+    with Session() as s:
+        pages = {p.id: p for p in s.scalars(select(Page))}
+        chans = {c.id: c for c in s.scalars(select(YTChannel))}
+        rows = [_upload_row("fb", p, pages[p.page_id].name if p.page_id in pages else "(removed Page)",
+                            pages[p.page_id].picture if p.page_id in pages else "")
+                for p in s.scalars(select(Post).where(Post.status.in_(PENDING_STATUSES)))]
+        rows += [_upload_row("yt", p, chans[p.channel_id].name if p.channel_id in chans else "(removed channel)",
+                             chans[p.channel_id].picture if p.channel_id in chans else "")
+                 for p in s.scalars(select(YTPost).where(YTPost.status.in_(PENDING_STATUSES)))
+                 if not (p.status == "scheduled" and p.scheduled_at and p.scheduled_at <= now)]
+    rows.sort(key=lambda r: (r["scheduled_at"] is None, r["scheduled_at"] or r["when_at"] or now))
+    return rows[:limit]
+
+
+def posted_uploads(limit: int = 30) -> list:
+    """Posted history FB+YT, newest first. YT Premiere past its time counts posted."""
+    now = utcnow()
+    with Session() as s:
+        pages = {p.id: p for p in s.scalars(select(Page))}
+        chans = {c.id: c for c in s.scalars(select(YTChannel))}
+        rows = [_upload_row("fb", p, pages[p.page_id].name if p.page_id in pages else "(removed Page)",
+                            pages[p.page_id].picture if p.page_id in pages else "")
+                for p in s.scalars(select(Post).where(Post.status == "posted"))]
+        rows += [_upload_row("yt", p, chans[p.channel_id].name if p.channel_id in chans else "(removed channel)",
+                             chans[p.channel_id].picture if p.channel_id in chans else "")
+                 for p in s.scalars(select(YTPost).where(
+                     (YTPost.status == "posted") |
+                     ((YTPost.status == "scheduled") & (YTPost.scheduled_at.is_not(None)) &
+                      (YTPost.scheduled_at <= now))))]
+    for r in rows:
+        r["status"] = "posted"
+    rows.sort(key=lambda r: r["when_at"] or now, reverse=True)
+    return rows[:limit]
+
+
 def recent_posts(days: int = 7, limit: int = 60) -> list:
     since = utcnow() - dt.timedelta(days=days)
     with Session() as s:
@@ -490,7 +543,7 @@ def stale_sending(minutes: int = 45) -> list:
 def clear_finished() -> int:
     from sqlalchemy import delete
     with Session.begin() as s:
-        r = s.execute(delete(Post).where(Post.status.in_(("failed", "canceled", "posted"))))
+        r = s.execute(delete(Post).where(Post.status.in_(("failed", "canceled"))))
         return r.rowcount or 0
 
 
