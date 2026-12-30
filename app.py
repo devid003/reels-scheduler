@@ -5,6 +5,7 @@ Environment:
   SECRET_KEY       long random text; keeps logins and saved Facebook keys safe (required, don't change it later)
   DATABASE_URL     Postgres link (Neon). Without it a local file is used, which Render wipes on every deploy.
   FB_APP_ID, FB_APP_SECRET   from your Meta app (developers.facebook.com)
+  GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET   Google OAuth client for YouTube (redirect /yt/callback)
   PUBLIC_URL       this site's address, e.g. https://reels-scheduler.onrender.com
   TIMEZONE         default Asia/Manila
 """
@@ -33,6 +34,7 @@ from starlette.templating import Jinja2Templates
 
 import db
 import fb
+import yt
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("scheduler")
@@ -728,6 +730,217 @@ async def deletion_page(request):
                 contact=os.getenv("CONTACT_EMAIL", "").strip())
 
 
+
+# ---------- YouTube ----------
+def yt_redirect_uri(request) -> str:
+    return public_url(request) + "/yt/callback"
+
+
+async def youtube_page(request):
+    if not authed(request):
+        return redirect("/login")
+    return page(request, "youtube.html", channels=await run(db.list_yt_channels),
+                posts=await run(db.recent_yt_posts), ready=yt.configured(),
+                redirect_uri=yt_redirect_uri(request), tz=str(TZ.key))
+
+
+async def yt_connect(request):
+    if not authed(request):
+        return redirect("/login")
+    if not yt.configured():
+        flash(request, "Add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET on Render first (steps on this page).")
+        return redirect("/youtube")
+    state = secrets.token_urlsafe(24)
+    request.session["yt_oauth_state"] = state
+    return RedirectResponse(yt.auth_url(yt_redirect_uri(request), state), status_code=302)
+
+
+async def yt_callback(request):
+    if not authed(request):
+        return redirect("/login")
+    q = request.query_params
+    state = request.session.pop("yt_oauth_state", "")
+    if not state or not hmac.compare_digest(q.get("state", ""), state):
+        flash(request, "That connection link expired. Tap Connect YouTube channel again.")
+        return redirect("/youtube")
+    if q.get("error"):
+        flash(request, "YouTube connection was cancelled.")
+        return redirect("/youtube")
+    try:
+        tok = await yt.exchange_code(q.get("code", ""), yt_redirect_uri(request))
+        found = await yt.channels(tok["access_token"])
+    except (yt.YTError, KeyError) as e:
+        flash(request, f"YouTube said: {getattr(e, 'message', 'no access token returned')}")
+        return redirect("/youtube")
+    if not found:
+        flash(request, "Connected, but that Google account has no YouTube channel. Pick the account that owns the channel.")
+        return redirect("/youtube")
+    expires = db.utcnow() + dt.timedelta(seconds=int(tok.get("expires_in") or 3600))
+    names = []
+    for row in found:
+        ch, _ = await run(db.save_yt_channel, row, enc(tok["access_token"]),
+                          enc(tok["refresh_token"]) if tok.get("refresh_token") else "", expires)
+        names.append(ch.name)
+    flash(request, "Connected YouTube: " + ", ".join(names) + ".")
+    return redirect("/youtube")
+
+
+async def yt_remove(request):
+    form, resp = await guarded_post(request)
+    if resp:
+        return resp
+    cid = parse_int(form.get("id"))
+    if cid:
+        await run(db.remove_yt_channel, cid)
+        flash(request, "Channel removed here. Its videos stay on YouTube.")
+    return redirect("/youtube")
+
+
+async def _yt_token(ch) -> str:
+    """Valid access token, refreshing (and saving) when expired."""
+    if ch.expires_at and ch.expires_at > db.utcnow() + dt.timedelta(seconds=60) and dec(ch.access_enc):
+        return dec(ch.access_enc)
+    refresh_token = dec(ch.refresh_enc)
+    if not refresh_token:
+        raise yt.YTError("No refresh token saved. Reconnect this channel on the YouTube tab.")
+    tok = await yt.refresh(refresh_token)
+    expires = db.utcnow() + dt.timedelta(seconds=int(tok.get("expires_in") or 3600))
+    await run(db.update_yt_channel, ch.id, access_enc=enc(tok["access_token"]),
+              expires_at=expires, problem="")
+    return tok["access_token"]
+
+
+_YT_LIVE = {"at": 0.0, "data": None}
+
+
+async def yt_live(request):
+    """Live monitoring JSON: channel stats + latest videos + 28d analytics/earnings."""
+    if not api_ok(request):
+        return JSONResponse({"ok": False, "msg": "Log in again."}, status_code=401)
+    if _YT_LIVE["data"] and time.time() - _YT_LIVE["at"] < 15:
+        return JSONResponse(_YT_LIVE["data"], headers={"Cache-Control": "no-store"})
+    out = []
+    for ch in await run(db.list_yt_channels):
+        row = {"id": ch.id, "name": ch.name, "handle": ch.handle, "picture": ch.picture,
+               "subs": None, "views": None, "videos_count": None, "videos": [],
+               "analytics": {}, "error": ch.problem or ""}
+        try:
+            token = await _yt_token(ch)
+            fresh = await yt.channels(token)
+            mine = next((c for c in fresh if c["channel_id"] == ch.yt_channel_id), fresh[0] if fresh else None)
+            if mine:
+                row.update(name=mine["name"], handle=mine["handle"], picture=mine["picture"],
+                           subs=mine["subs"], views=mine["views"], videos_count=mine["videos"])
+                await run(db.update_yt_channel, ch.id, name=mine["name"][:200],
+                          handle=mine["handle"][:120], picture=mine["picture"][:600],
+                          uploads_playlist=mine["uploads_playlist"][:80], problem="")
+                row["videos"] = await yt.recent_videos(token, mine["uploads_playlist"], 10)
+            row["analytics"] = await yt.analytics(token, ch.yt_channel_id, 28)
+            row["error"] = ""
+        except yt.YTError as e:
+            row["error"] = (f"YouTube said: {e.message} Reconnect the channel if this keeps happening."
+                            if e.token_bad else f"YouTube said: {e.message}")
+            await run(db.update_yt_channel, ch.id, problem=row["error"][:300])
+        except Exception:
+            log.exception("YouTube live check failed for %s", ch.name)
+            row["error"] = "Live check failed. Retrying automatically."
+        out.append(row)
+    data = {"ok": True, "channels": out,
+            "updated_at": dt.datetime.now(dt.timezone.utc).isoformat()}
+    _YT_LIVE.update(at=time.time(), data=data)
+    return JSONResponse(data, headers={"Cache-Control": "no-store"})
+
+
+async def yt_upload_done(request):
+    if not api_ok(request):
+        return JSONResponse({"ok": False, "msg": "Log in again."}, status_code=401)
+    uid = request.path_params["uid"]
+    u = UPLOADS.get(uid)
+    if u is None:
+        return JSONResponse({"ok": False, "msg": "The server restarted. Upload this video again."}, status_code=404)
+    if os.path.getsize(u["path"]) != u["size"]:
+        return JSONResponse({"ok": False, "msg": "The upload didn't finish. Try again."}, status_code=400)
+    try:
+        data = json.loads(await request.body())
+        chan_ids = [int(x) for x in data.get("channels", [])][:20]
+        title = str(data.get("title", "")).strip()[:100]
+        desc = str(data.get("description", ""))[:5000]
+        tags = str(data.get("tags", ""))[:500]
+        at_text = str(data.get("at", ""))
+        privacy = str(data.get("privacy", "public"))
+        ai = bool(data.get("ai", True))
+    except (ValueError, TypeError):
+        return JSONResponse({"ok": False, "msg": "Bad request."}, status_code=400)
+    if not title:
+        return JSONResponse({"ok": False, "msg": "Add a title."}, status_code=400)
+    if privacy not in ("public", "unlisted", "private"):
+        privacy = "public"
+    at = None
+    if at_text:
+        at = parse_local(at_text)
+        if at is None:
+            return JSONResponse({"ok": False, "msg": "Pick a valid premiere date and time."}, status_code=400)
+        if at < db.utcnow() + dt.timedelta(minutes=15):
+            return JSONResponse({"ok": False, "msg": "Premiere time must be at least 15 minutes from now."}, status_code=400)
+    channels = {c.id: c for c in await run(db.list_yt_channels)}
+    chosen = [channels[i] for i in dict.fromkeys(chan_ids) if i in channels]
+    if not chosen:
+        return JSONResponse({"ok": False, "msg": "Pick at least one channel."}, status_code=400)
+    rows = [{"channel_id": c.id, "file_name": u["name"], "title": title, "scheduled_at": at,
+             "privacy": "private" if at else privacy, "ai": ai, "status": "waiting"} for c in chosen]
+    ids = await run(db.add_yt_posts, rows)
+    thumb_path = (u.get("thumb") or {}).get("path", "")
+    UPLOADS.pop(uid, None)
+    spawn(_send_yt(u["path"], u["size"], ids, title, desc, tags, thumb_path))
+    return JSONResponse({"ok": True, "ids": ids,
+                         "plan": [f"{c.name} ({when_text(at) if at else privacy})" for c in chosen]})
+
+
+async def _send_yt(path, size, ids, title, desc, tags, thumb_path=""):
+    try:
+        async with SEND_LOCK:
+            for post in await run(db.get_yt_posts, ids):
+                ch = await run(db.get_yt_channel, post.channel_id)
+                if ch is None:
+                    await run(db.update_yt_post, post.id, status="failed", error="Channel was removed.")
+                    continue
+                await run(db.update_yt_post, post.id, status="sending")
+                try:
+                    token = await _yt_token(ch)
+                    publish_at = (post.scheduled_at.replace(tzinfo=dt.timezone.utc)
+                                  if post.scheduled_at else None)
+                    body = yt.video_body(title, desc, tags, post.privacy, publish_at, post.ai)
+                    video_id = await yt.upload_video(token, path, size, body)
+                    note = ""
+                    if thumb_path:
+                        try:
+                            ctype = "image/png" if thumb_path.endswith(".png") else "image/jpeg"
+                            await yt.set_thumbnail(token, video_id, thumb_path, ctype)
+                        except yt.YTError as te:
+                            note = f"Thumbnail wasn't accepted: {te.message}"[:500]
+                    await run(db.update_yt_post, post.id, status="scheduled" if publish_at else "posted",
+                              video_id=video_id, sent_at=db.utcnow(), error=note)
+                    _YT_LIVE.update(at=0.0, data=None)
+                except yt.YTError as e:
+                    log.warning("YouTube upload for %s failed: %s", ch.name, e.message)
+                    await run(db.update_yt_post, post.id, status="failed",
+                              error=f"YouTube said: {e.message}"[:500])
+                    if e.token_bad:
+                        await run(db.update_yt_channel, ch.id,
+                                  problem="Google rejected the saved login. Reconnect this channel.")
+                except Exception:
+                    log.exception("YouTube upload crashed")
+                    await run(db.update_yt_post, post.id, status="failed",
+                              error="Something went wrong while sending. Upload again.")
+    finally:
+        for f in (path, thumb_path):
+            if f:
+                try:
+                    os.remove(f)
+                except OSError:
+                    pass
+
+
 # ---------- security headers ----------
 # ---------- analytics ----------
 STAT_METRICS = {"views": "page_media_view", "viewers": "page_total_media_view_unique",
@@ -1220,9 +1433,9 @@ async def analytics_state(request):
 
 
 class SecurityHeaders:
-    CSP = ("default-src 'self'; img-src 'self' data: blob: https://*.fbcdn.net https://*.fbsbx.com https://*.facebook.com; "
+    CSP = ("default-src 'self'; img-src 'self' data: blob: https://*.fbcdn.net https://*.fbsbx.com https://*.facebook.com https://*.ggpht.com https://i.ytimg.com; "
            "media-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; "
-           "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' https://www.facebook.com; "
+           "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' https://www.facebook.com https://accounts.google.com; "
            "object-src 'none'")
 
     def __init__(self, app):
@@ -1281,6 +1494,12 @@ routes = [
     Route("/api/posts", posts_api),
     Route("/posts/cancel", post_cancel, methods=["POST"]),
     Route("/posts/clear", clear_history, methods=["POST"]),
+    Route("/youtube", youtube_page),
+    Route("/yt/connect", yt_connect),
+    Route("/yt/callback", yt_callback),
+    Route("/yt/remove", yt_remove, methods=["POST"]),
+    Route("/api/youtube/live", yt_live),
+    Route("/api/yt/upload/{uid}/done", yt_upload_done, methods=["POST"]),
     Route("/analytics", analytics_page),
     Route("/analytics/page/{pid}", analytics_one),
     Route("/analytics/refresh", analytics_refresh, methods=["POST"]),

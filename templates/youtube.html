@@ -1,0 +1,130 @@
+{% extends "base.html" %}
+{% block title %}YouTube | Reels Scheduler{% endblock %}
+{% block head %}<style>
+.grid{display:grid;grid-template-columns:420px minmax(0,1fr);gap:22px;align-items:start}
+@media(max-width:1060px){.grid{grid-template-columns:1fr}}
+.cards{display:grid;gap:16px}.card{padding:18px 20px}
+.head{display:flex;gap:12px;align-items:center}.head img{width:48px;height:48px;border-radius:50%}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:10px;margin:14px 0}
+.stat{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px}
+.stat b{display:block;font-size:18px}.stat span{color:var(--muted);font-size:12px}
+table{width:100%;border-collapse:collapse;font-size:13.5px}td,th{padding:7px 6px;border-top:1px solid var(--line);text-align:left}
+td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
+.f{margin-bottom:12px}.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.live{color:var(--ok);font-weight:700}.note{color:var(--warn);font-size:13px}
+input[type=datetime-local],input[type=file]{width:100%;background:var(--bg);border:1px solid var(--line2);border-radius:10px;color:var(--ink);font:inherit;padding:9px 12px;color-scheme:dark}
+.prog{height:6px;background:var(--line);border-radius:6px;overflow:hidden;margin-top:8px}.prog i{display:block;height:100%;width:0;background:#ff0033}
+.card{border-left:3px solid #ff4e45}.stat{background:linear-gradient(160deg,rgba(255,255,255,.05),rgba(255,255,255,.015));border-radius:14px;padding:14px;transition:transform .15s}.stat:hover{transform:translateY(-2px)}.stat b{font-size:22px;font-variant-numeric:tabular-nums}.stat span{text-transform:uppercase;letter-spacing:.05em;font-weight:700;font-size:11px}.live{display:inline-flex;align-items:center;gap:6px;background:rgba(60,207,142,.1);border:1px solid rgba(60,207,142,.35);padding:3px 10px;border-radius:999px;font-size:12px}.head img{border:2px solid rgba(255,78,69,.5)}@media(max-width:560px){.stats{grid-template-columns:repeat(2,1fr)}table{font-size:12.5px}td,th{padding:7px 4px}}
+</style>{% endblock %}
+{% block body %}
+<main class="wrap">
+<h1>YouTube</h1>
+<p class="lead">Connect channels, upload/schedule (Premiere via publish time), and watch live views, likes, comments, subs, watch time and earnings. Auto-refreshes every 30 seconds. <span class="live">● LIVE</span> <span id="updated" class="muted small"></span></p>
+
+{% if not ready %}
+<section class="panel"><div class="panel-b">
+<b>Setup needed:</b> add <code>GOOGLE_CLIENT_ID</code> and <code>GOOGLE_CLIENT_SECRET</code> on Render, enable YouTube Data API v3 + YouTube Analytics API in Google Cloud, and add this exact redirect URI to the OAuth client:<br>
+<code>{{ redirect_uri }}</code>
+</div></section>
+{% endif %}
+
+<div class="row" style="margin:16px 0">
+  <a class="btn primary" href="/yt/connect">Connect YouTube channel</a>
+  <span class="muted small">Pick the Google account that owns the channel. Reconnect anytime to refresh permission (needed for earnings).</span>
+</div>
+
+<div class="grid">
+<section class="panel"><div class="panel-h"><div><h2>Upload / schedule</h2><p>Not made for kids. AI disclosure on by default.</p></div></div>
+<div class="panel-b">
+{% if not channels %}<div class="empty">No channel connected yet.</div>{% else %}
+<form id="ytform" autocomplete="off">
+  <label class="f">Video file<input type="file" id="video" accept="video/*" required></label>
+  <label class="f">Thumbnail (optional, JPG/PNG max 2 MB for YouTube)<input type="file" id="thumb" accept="image/jpeg,image/png"></label>
+  <label class="f">Title<input type="text" id="title" maxlength="100" required placeholder="Numberblocks 1 to 5 Crying | Klasky Csupo Effects"></label>
+  <label class="f">Description<textarea id="desc" maxlength="5000"></textarea></label>
+  <label class="f">Tags (comma or space separated)<input type="text" id="tags" placeholder="numberblocks, klasky csupo, effects"></label>
+  <div class="f"><b class="small">Channels</b><div id="chans">
+  {% for c in channels %}<label class="row" style="margin:6px 0"><input type="checkbox" name="chan" value="{{ c.id }}"> {% if c.picture %}<img class="av" src="{{ c.picture }}" alt="">{% endif %} {{ c.name }} <span class="muted">{{ c.handle }}</span></label>{% endfor %}
+  </div></div>
+  <label class="f">Premiere / publish at ({{ tz }}, leave empty = publish now)<input type="datetime-local" id="at"></label>
+  <label class="f">Privacy if publishing now
+    <select id="privacy"><option value="public">Public</option><option value="unlisted">Unlisted</option><option value="private">Private</option></select></label>
+  <label class="row"><input type="checkbox" id="ai" checked> AI-generated / altered content disclosure</label>
+  <button class="btn primary" id="go" type="submit" style="width:100%;margin-top:14px">Upload to YouTube</button>
+  <div class="prog" hidden id="prog"><i></i></div><p id="msg" class="small" role="status"></p>
+</form>
+{% endif %}
+{% if posts %}<h2 style="margin-top:22px">Recent uploads here</h2><table>
+<tr><th>Title</th><th>When</th><th>Status</th></tr>
+{% for p in posts %}<tr><td>{% if p.video_id %}<a href="https://youtu.be/{{ p.video_id }}" target="_blank" rel="noopener">{{ p.title }}</a>{% else %}{{ p.title }}{% endif %}{% if p.error %}<div class="note">{{ p.error }}</div>{% endif %}</td>
+<td>{{ when_text(p.scheduled_at) if p.scheduled_at else 'Now' }}</td><td>{{ p.status }}</td></tr>{% endfor %}</table>{% endif %}
+</div></section>
+
+<section><div class="cards" id="cards"><div class="panel card muted">Loading live numbers…</div></div></section>
+</div>
+</main>
+<script>
+var CSRF={{ csrf|tojson }};
+function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
+function n(v){return v==null?'–':Number(v).toLocaleString();}
+function money(v,c){return v==null?'Not available':'$'+Number(v).toFixed(2);}
+async function live(){
+  try{
+    var r=await fetch('/api/youtube/live',{headers:{'X-CSRF':CSRF},cache:'no-store'});
+    var j=await r.json(); if(!j.ok)throw new Error(j.msg||'load failed');
+    document.getElementById('updated').textContent='Updated '+new Date(j.updated_at).toLocaleTimeString();
+    var el=document.getElementById('cards');
+    if(!j.channels.length){el.innerHTML='<div class="panel card muted">No YouTube channel connected yet. Tap Connect above.</div>';return;}
+    el.innerHTML=j.channels.map(function(c){
+      var a=c.analytics||{}, vids=(c.videos||[]).map(function(v){
+        return '<tr><td><a href="'+esc(v.url)+'" target="_blank" rel="noopener">'+esc(v.title)+'</a><div class="muted small">'+esc(v.privacy)+(v.publish_at?' · '+esc(v.publish_at):'')+'</div></td><td class="n">'+n(v.views)+'</td><td class="n">'+n(v.likes)+'</td><td class="n">'+n(v.comments)+'</td></tr>';}).join('');
+      return '<article class="panel card"><div class="head">'+(c.picture?'<img src="'+esc(c.picture)+'" alt="">':'')+
+      '<div><h2>'+esc(c.name)+'</h2><div class="muted small">'+esc(c.handle)+'</div></div></div>'+
+      (c.error?'<p class="note">'+esc(c.error)+'</p>':'')+
+      '<div class="stats">'+
+      '<div class="stat"><b>'+n(c.subs)+'</b><span>Subscribers</span></div>'+
+      '<div class="stat"><b>'+n(c.views)+'</b><span>Total views</span></div>'+
+      '<div class="stat"><b>'+n(c.videos_count)+'</b><span>Videos</span></div>'+
+      '<div class="stat"><b>'+n(a.views)+'</b><span>Views 28d</span></div>'+
+      '<div class="stat"><b>'+(a.watch_minutes==null?'–':n(Math.round(a.watch_minutes/60))+'h')+'</b><span>Watch time 28d</span></div>'+
+      '<div class="stat"><b>'+money(a.revenue)+'</b><span>Earnings 28d (USD)</span></div></div>'+
+      (a.note?'<p class="note">'+esc(a.note)+'</p>':'')+
+      '<table><tr><th>Latest videos</th><th class="n">Views</th><th class="n">Likes</th><th class="n">Comments</th></tr>'+(vids||'<tr><td colspan="4" class="muted">No videos yet</td></tr>')+'</table>'+
+      '<form method="post" action="/yt/remove" style="margin-top:12px" onsubmit="return confirm(\'Remove this channel here? Videos stay on YouTube.\')"><input type="hidden" name="csrf" value="'+CSRF+'"><input type="hidden" name="id" value="'+c.id+'"><button class="btn sm bad">Remove channel</button></form></article>';
+    }).join('');
+  }catch(e){document.getElementById('updated').textContent='Live update failed, retrying…';}
+}
+live(); setInterval(live,30000);
+
+var form=document.getElementById('ytform');
+if(form)form.addEventListener('submit',async function(e){
+  e.preventDefault();
+  var msg=document.getElementById('msg'), go=document.getElementById('go'), prog=document.getElementById('prog'), fill=prog.querySelector('i');
+  var f=document.getElementById('video').files[0];
+  var chans=[].filter.call(form.querySelectorAll('input[name=chan]'),function(c){return c.checked;}).map(function(c){return Number(c.value);});
+  if(!f||!chans.length){msg.textContent='Pick a video and at least one channel.';return;}
+  go.disabled=true; prog.hidden=false; msg.textContent='Uploading to server…';
+  async function api(method,url,body,json){
+    var h={'X-CSRF':CSRF}; if(json)h['Content-Type']='application/json';
+    var r=await fetch(url,{method:method,headers:h,body:json?JSON.stringify(body):body});
+    var j=await r.json().catch(function(){return {ok:false,msg:'Server error '+r.status};});
+    if(!j.ok)throw new Error(j.msg||'Failed'); return j;
+  }
+  try{
+    var init=await api('POST','/api/upload',{name:f.name,size:f.size},true), off=0, step=init.chunk||8388608;
+    while(off<f.size){var r=await api('PUT','/api/upload/'+init.id+'?offset='+off,f.slice(off,Math.min(off+step,f.size)));
+      off=r.have; fill.style.width=Math.round(off/f.size*100)+'%'; msg.textContent='Uploading '+Math.round(off/f.size*100)+'%';}
+    var tf=document.getElementById('thumb').files[0];
+    if(tf){var fd=new FormData(); fd.append('thumb',tf);
+      await fetch('/api/upload/'+init.id+'/thumb',{method:'POST',headers:{'X-CSRF':CSRF},body:fd});}
+    msg.textContent='Sending to YouTube…';
+    var done=await api('POST','/api/yt/upload/'+init.id+'/done',{
+      channels:chans,title:document.getElementById('title').value,description:document.getElementById('desc').value,
+      tags:document.getElementById('tags').value,at:document.getElementById('at').value,
+      privacy:document.getElementById('privacy').value,ai:document.getElementById('ai').checked},true);
+    msg.textContent='Queued for '+done.plan.join(', ')+'. Refresh in a bit / watch Recent uploads.';
+    setTimeout(function(){location.reload();},4000);
+  }catch(err){msg.textContent=err.message; go.disabled=false;}
+});
+</script>
+{% endblock %}

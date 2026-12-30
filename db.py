@@ -124,6 +124,39 @@ class ReelStat(Base):
     checked_at: Mapped[dt.datetime | None] = mapped_column(DateTime, nullable=True)
 
 
+class YTChannel(Base):
+    """A connected YouTube channel (one Google OAuth grant can be re-connected to refresh tokens)."""
+    __tablename__ = "yt_channels"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    yt_channel_id: Mapped[str] = mapped_column(String(60), unique=True)
+    name: Mapped[str] = mapped_column(String(200), default="")
+    handle: Mapped[str] = mapped_column(String(120), default="")
+    picture: Mapped[str] = mapped_column(String(600), default="")
+    uploads_playlist: Mapped[str] = mapped_column(String(80), default="")
+    access_enc: Mapped[str] = mapped_column(Text, default="")
+    refresh_enc: Mapped[str] = mapped_column(Text, default="")
+    expires_at: Mapped[dt.datetime | None] = mapped_column(DateTime, nullable=True)
+    problem: Mapped[str] = mapped_column(String(300), default="")
+    connected_at: Mapped[dt.datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class YTPost(Base):
+    """One video uploaded/scheduled to one YouTube channel from here."""
+    __tablename__ = "yt_posts"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    channel_id: Mapped[int] = mapped_column(Integer, index=True)
+    file_name: Mapped[str] = mapped_column(String(200), default="")
+    title: Mapped[str] = mapped_column(String(200), default="")
+    scheduled_at: Mapped[dt.datetime | None] = mapped_column(DateTime, nullable=True)  # UTC publishAt
+    privacy: Mapped[str] = mapped_column(String(20), default="private")
+    ai: Mapped[bool] = mapped_column(default=True)
+    status: Mapped[str] = mapped_column(String(20), default="waiting", index=True)
+    video_id: Mapped[str] = mapped_column(String(40), default="")
+    error: Mapped[str] = mapped_column(String(500), default="")
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime, default=utcnow, index=True)
+    sent_at: Mapped[dt.datetime | None] = mapped_column(DateTime, nullable=True)
+
+
 def _ensure_column(table: str, col: str, ddl: str) -> None:
     """Add a column to an existing table if it's not there yet (safe, non-destructive)."""
     try:
@@ -370,3 +403,74 @@ def reels_for(page_id: int, limit: int = 25) -> list:
     with Session() as s:
         q = select(ReelStat).where(ReelStat.page_id == page_id).order_by(ReelStat.created.desc()).limit(limit)
         return list(s.scalars(q))
+
+
+# ---------- YouTube ----------
+def save_yt_channel(row: dict, access_enc: str, refresh_enc: str, expires_at) -> tuple:
+    """Insert/update one channel. Keeps the old refresh token if Google didn't send a new one."""
+    with Session.begin() as s:
+        ch = s.scalars(select(YTChannel).where(YTChannel.yt_channel_id == row["channel_id"])).first()
+        new = ch is None
+        if new:
+            ch = YTChannel(yt_channel_id=row["channel_id"])
+            s.add(ch)
+        ch.name, ch.handle = row.get("name", "")[:200], row.get("handle", "")[:120]
+        ch.picture, ch.uploads_playlist = row.get("picture", "")[:600], row.get("uploads_playlist", "")[:80]
+        ch.access_enc, ch.expires_at, ch.problem, ch.connected_at = access_enc, expires_at, "", utcnow()
+        if refresh_enc:
+            ch.refresh_enc = refresh_enc
+        s.flush()
+        return ch, new
+
+
+def list_yt_channels() -> list:
+    with Session() as s:
+        return list(s.scalars(select(YTChannel).order_by(func.lower(YTChannel.name))))
+
+
+def get_yt_channel(cid: int):
+    with Session() as s:
+        return s.get(YTChannel, cid)
+
+
+def update_yt_channel(cid: int, **kw) -> None:
+    with Session.begin() as s:
+        ch = s.get(YTChannel, cid)
+        if ch:
+            for k, v in kw.items():
+                setattr(ch, k, v)
+
+
+def remove_yt_channel(cid: int) -> None:
+    with Session.begin() as s:
+        ch = s.get(YTChannel, cid)
+        if ch:
+            s.delete(ch)
+
+
+def add_yt_posts(rows: list) -> list:
+    with Session.begin() as s:
+        objs = [YTPost(**r) for r in rows]
+        s.add_all(objs)
+        s.flush()
+        return [o.id for o in objs]
+
+
+def get_yt_posts(ids: list) -> list:
+    if not ids:
+        return []
+    with Session() as s:
+        return list(s.scalars(select(YTPost).where(YTPost.id.in_(ids))))
+
+
+def update_yt_post(pid: int, **kw) -> None:
+    with Session.begin() as s:
+        p = s.get(YTPost, pid)
+        if p:
+            for k, v in kw.items():
+                setattr(p, k, v)
+
+
+def recent_yt_posts(limit: int = 30) -> list:
+    with Session() as s:
+        return list(s.scalars(select(YTPost).order_by(YTPost.created_at.desc()).limit(limit)))
