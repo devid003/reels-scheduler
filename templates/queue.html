@@ -7,7 +7,7 @@
 .drop{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;text-align:center;border:1.5px dashed var(--line2);border-radius:12px;
   padding:22px 16px;cursor:pointer;color:var(--muted);font-size:14px;transition:border-color .15s,background .15s}
 .drop b{color:var(--ink);font-size:15px}
-.drop:hover,.drop.over{border-color:var(--accent);background:rgba(76,125,255,.06)}
+.drop:hover,.drop.over{border-color:var(--accent);background:rgba(236,72,153,.06)}
 .drop input{position:absolute;opacity:0;pointer-events:none;width:1px;height:1px}
 .files{display:grid;gap:10px;margin-top:12px}
 .file{border:1px solid var(--line);border-radius:12px;padding:10px;display:grid;grid-template-columns:54px minmax(0,1fr);gap:10px;background:var(--bg)}
@@ -38,7 +38,7 @@
 .chip span{display:inline-flex;align-items:center;gap:8px;height:36px;padding:0 12px 0 5px;border:1px solid var(--line2);border-radius:999px;cursor:pointer;font-size:13.5px;font-weight:600;max-width:220px}
 .chip span em{font-style:normal;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .chip .av{width:26px;height:26px}
-.chip input:checked+span{border-color:var(--accent);background:rgba(76,125,255,.14)}
+.chip input:checked+span{border-color:var(--accent);background:rgba(236,72,153,.14)}
 .chip input:focus-visible+span{outline:2px solid var(--accent2);outline-offset:2px}
 .chip.noslot span{border-style:dashed}
 .seg{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
@@ -55,7 +55,7 @@
 .seg input{position:absolute;opacity:0;pointer-events:none}
 .seg span{display:block;border:1px solid var(--line2);border-radius:10px;padding:9px 11px;cursor:pointer;font-size:13.5px;font-weight:600;height:100%}
 .seg span small{display:block;font-weight:400;color:var(--faint);font-size:12px}
-.seg input:checked+span{border-color:var(--accent);background:rgba(76,125,255,.12)}
+.seg input:checked+span{border-color:var(--accent);background:rgba(236,72,153,.12)}
 .seg input:focus-visible+span{outline:2px solid var(--accent2);outline-offset:2px}
 .ai{display:flex;gap:9px;align-items:flex-start;margin-top:14px;font-size:13.5px;cursor:pointer}
 .ai input{margin:3px 0 0;width:16px;height:16px;accent-color:var(--accent);flex:none}
@@ -67,9 +67,9 @@
 .pend-badge{display:inline-flex;align-items:center;gap:7px;flex:none;align-self:flex-start;
   height:28px;padding:0 12px;border-radius:999px;white-space:nowrap;
   font-size:12.5px;font-weight:750;letter-spacing:.01em;color:#c7d2fe;
-  border:1px solid rgba(129,140,248,.45);
-  background:linear-gradient(120deg,rgba(99,102,241,.28),rgba(168,85,247,.16));
-  box-shadow:inset 0 1px 0 rgba(255,255,255,.10),0 6px 16px rgba(99,102,241,.18)}
+  border:1px solid rgba(244,114,182,.45);
+  background:linear-gradient(120deg,rgba(236,72,153,.28),rgba(244,63,94,.16));
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.10),0 6px 16px rgba(236,72,153,.18)}
 .pend-badge::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--ok);
   box-shadow:0 0 0 0 rgba(52,211,153,.55);animation:pulse 2.2s infinite}
 .pend{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;padding:4px 16px 16px}
